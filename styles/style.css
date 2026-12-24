@@ -1,0 +1,505 @@
+/* Палитра и шрифт общие для всех мини-игр (охота, гладиаторы, рыбалка):
+   плоские цвета, жёсткая «пиксельная» тень и никаких скруглений. Кегль
+   маленький: Press Start 2P на 15px раздувает любую надпись. */
+:root {
+  --hud-deep: #10251d;
+  --hud-panel: #17221c;
+  --hud-card: #0d1f18;
+  --hud-line: #31533f;
+  --hud-cream: #f3e7bd;
+  --hud-tan: #e7d79e;
+  --hud-sage: #9eaf86;
+  --hud-gold: #d6c997;
+  --hud-danger: #e95732;
+  --hud-good: #63b85b;
+  --hud-shadow: #07120d;
+  --hud-font: "Press Start 2P", system-ui, sans-serif;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  color: var(--hud-cream);
+  font: 10px/1.7 var(--hud-font);
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+/* Дамасковая текстура под прозрачным канвасом; градиент сверху приглушает
+   её, чтобы HUD и автомат не тонули в пестроте. Затемнение держим сильным:
+   свет в сцене теперь только спереди-сверху, и подсвеченные обои за корпусом
+   читались бы как второй источник света с тыла. Виньетка добирает углы —
+   единственным светлым пятном кадра остаётся сам автомат. */
+body {
+  --bg-shade-top: rgba(5, 8, 7, 0.74);
+  --bg-shade-bottom: rgba(3, 5, 4, 0.9);
+  --bg-vignette: rgba(0, 0, 0, 0.62);
+  background:
+    radial-gradient(115% 85% at 50% 45%, rgba(0, 0, 0, 0) 35%, var(--bg-vignette) 100%),
+    linear-gradient(var(--bg-shade-top), var(--bg-shade-bottom)),
+    url("../assets/background.png") repeat center / 420px 420px;
+}
+
+#scene-wrap {
+  position: fixed;
+  inset: 0;
+}
+
+/* Фоновый эквалайзер (src/bg_eq.js): слой под прозрачным канвасом three.js, поэтому
+   его полосы горят за столами в любом режиме и не задевают интерфейс. Буфер,
+   прозрачность, режим смешивания, мягкость и выключатель держит EQ_BG в src/config.js
+   — здесь только посадка слоя, чтобы число не жило в двух местах.
+   Запас по краям нужен из-за фильтра: блюр съедает несколько пикселей по периметру,
+   и без запаса вдоль экрана легла бы тёмная кайма.
+   image-rendering: auto — та же мягкость при растяжке: крошечный буфер размывает
+   именно билинейная фильтрация, pixelated вернул бы крупную лесенку. */
+#bg-eq {
+  position: fixed;
+  left: -8px;
+  top: -8px;
+  right: -8px;
+  bottom: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  pointer-events: none;
+  image-rendering: auto;
+}
+
+/* Затемнение поверх канваса: верх и низ кадра гаснут, середина (барабаны и
+   дисплеи) остаётся самой яркой. Лежит под HUD (z-index 10) и не перехватывает
+   тапы. Полное отключение — обнулить обе альфы. */
+#frame-shade {
+  --shade-alpha-top: 0.55;
+  --shade-alpha-bottom: 0.7;
+  --shade-clear-top: 28%;
+  --shade-clear-bottom: 70%;
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(2, 4, 5, var(--shade-alpha-top)) 0%,
+    rgba(2, 4, 5, 0) var(--shade-clear-top),
+    rgba(2, 4, 5, 0) var(--shade-clear-bottom),
+    rgba(2, 4, 5, var(--shade-alpha-bottom)) 100%
+  );
+}
+
+#scene-wrap canvas {
+  display: block;
+  touch-action: none;
+}
+
+/* Пыль поверх кадра. Тайл лежит в assets/grain.png: в нём уже сидит и доля
+   пустых пикселей (56%), и разброс прозрачности, поэтому слой работает обычной
+   подложкой без mix-blend-mode — смешивание размыло бы контраст барабанов и
+   стоило бы пересборки слоя на каждом кадре на телефоне.
+
+   Крупность задана размером тайла: 128px при image-rendering: pixelated даёт
+   крапинку ровно в один CSS-пиксель на любой плотности экрана.
+   --grain-z: 6 держит пыль на сцене и обоях и убирает её с интерфейса: HUD (10),
+   баннер и панели ставок (12) выходят поверх зерна, и пиксельный шрифт остаётся
+   читаемым. 30 возвращает зерно поверх интерфейса — так кадр собрать вместе, но
+   крапинка ложится в glyph-пиксели и текст начинает рябить.
+   Полное отключение — --grain-display: none, вместе с анимацией; --grain-alpha: 0
+   снимает зерно, не трогая слой. */
+#grain {
+  --grain-tile: 128px;
+  --grain-alpha: 0.1;
+  --grain-z: 6;
+  --grain-speed: 0.5s;
+  --grain-slip: 48px;
+  --grain-display: block;
+  display: var(--grain-display);
+  position: fixed;
+  inset: calc(var(--grain-slip) * -1);
+  z-index: var(--grain-z);
+  pointer-events: none;
+  opacity: var(--grain-alpha);
+  background: url("../assets/grain.png") repeat 0 0 / var(--grain-tile) var(--grain-tile);
+  image-rendering: pixelated;
+  animation: grain-boil var(--grain-speed) steps(1, end) infinite;
+}
+
+/* Кипение сдвигом, а не подменой кадра: transform уходит на композитор и
+   перерисовки не происходит, а steps(1) дробит движение на прыжки — иначе
+   зерно плывёт. Запас по краям (--grain-slip) больше самого дальнего прыжка,
+   поэтому голых полос не остаётся. */
+@keyframes grain-boil {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-41px, 17px, 0); }
+  40% { transform: translate3d(23px, -34px, 0); }
+  60% { transform: translate3d(-13px, 43px, 0); }
+  80% { transform: translate3d(37px, -9px, 0); }
+}
+
+/* «Уменьшить движение» в системе: зерно остаётся, кипение выключается. */
+@media (prefers-reduced-motion: reduce) {
+  #grain { animation: none; }
+}
+
+/* Загрузка */
+
+#loading {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+  background: var(--hud-deep);
+  padding: 0 32px;
+  text-align: center;
+  transition: opacity 0.35s;
+}
+
+#loading.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#loading-text {
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--hud-sage);
+}
+
+/* Автомат не поднялся: та же пластинка, только красным — как ошибка в баннере. */
+#loading.fatal #loading-text {
+  color: var(--hud-danger);
+}
+
+#loading-bar-wrap {
+  width: min(260px, 70vw);
+  height: 14px;
+  border: 2px solid var(--hud-line);
+  background: var(--hud-panel);
+  box-shadow: 3px 3px 0 var(--hud-shadow);
+  overflow: hidden;
+}
+
+#loading-bar-wrap.hidden {
+  display: none;
+}
+
+#loading-bar {
+  width: 0%;
+  height: 100%;
+  background: var(--hud-tan);
+  transition: width 0.25s steps(4, end);
+}
+
+/* Верх */
+
+#hud {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+/* Плашки счёта — та же пластинка, что шапка охоты: тёмная подложка, тонкая
+   рамка цветом линии, жёсткая тень в одну сторону и валюта в ::before, чтобы
+   текст оставался одной цифрой (в каждую втягиваются свои призы). */
+#counters {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  /* Столбиком, а не в ряд: три плашки с трёхзначными числами занимают ~270px,
+     а справа от переключателя сцен на телефоне 390px остаётся ~200px. В ряд они
+     переехали бы через весь автомат, столбик же уходит в свободную полосу над
+     его верхом. */
+}
+
+.counter {
+  --counter-step: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  box-sizing: border-box;
+  background: var(--hud-panel);
+  border: 2px solid var(--hud-line);
+  padding: 9px 12px;
+  letter-spacing: 1px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 3px 3px 0 var(--hud-shadow);
+  white-space: nowrap;
+}
+
+/* Ширина плашек — пропорция, а не содержимое: деньги главный счёт, он и самый
+   широкий чип, длина уже, энергия совсем узкая. Все три кратны одной мере, поэтому
+   ряд читается как три уровня важности, а не как три случайных обрывка.
+   min-width, а не width: числу из пяти знаков плашка уступает, а не режет его. */
+#balance {
+  color: var(--hud-gold);
+  min-width: calc(var(--counter-step) * 7);
+}
+
+#balance::before {
+  content: '💰';
+  font-size: 10px;
+}
+
+/* Длина — она же в строках выигрыша как «см»; линейка тот же знак, что в
+   достижении роста в боте. */
+#length {
+  color: var(--hud-sage);
+  min-width: calc(var(--counter-step) * 6);
+}
+
+#length::before {
+  content: '📏';
+  font-size: 10px;
+}
+
+#energy {
+  color: var(--hud-tan);
+  min-width: calc(var(--counter-step) * 5);
+}
+
+#energy::before {
+  content: '⚡';
+  font-size: 10px;
+}
+
+/* Начисление идёт вместе с втягиванием призов, а не после него: цифра растёт всё
+   время полёта очереди, и плашка в это же время набухает и вспыхивает цветом.
+   Держится на масштабе, а не на сдвиге: сдвиг рвал правый край столбика, потому
+   что плашки выровнены по нему. Вспышка занимает первые такты независимо от
+   длины полёта — очередь из двадцати монет летит дольше, чем одна, а цвет
+   должен мигнуть, а не гореть. Кадр без цвета и без рамки берётся штатный:
+   у каждой плашки он свой. */
+.counter.accrue {
+  animation: counter-accrue var(--accrue-ms, 320ms) ease-out both;
+  /* Растём влево: правый край столбика закреплён, и выпирание за него на
+     полпикселя читалось бы как сдвиг всего HUD. */
+  transform-origin: right center;
+}
+
+@keyframes counter-accrue {
+  0% { transform: scale(1); }
+  16% { transform: scale(1.14); color: var(--hud-cream); border-color: var(--hud-cream); box-shadow: 5px 5px 0 var(--hud-shadow); }
+  52% { transform: scale(1); }
+  100% { transform: scale(1); }
+}
+
+/* Переключатель сцен: единственный интерактивный элемент в шапке, поэтому
+   pointer-events возвращён только ему — остальная полоса HUD остаётся
+   прозрачной для тапов по автомату. */
+#mode-switch {
+  display: flex;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+#mode-switch .seg {
+  font: inherit;
+  font-size: 8px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 10px 9px;
+  color: var(--hud-sage);
+  background: var(--hud-panel);
+  border: 2px solid var(--hud-line);
+  box-shadow: 3px 3px 0 var(--hud-shadow);
+  cursor: pointer;
+  transition: background-color .12s steps(2, end), color .12s steps(2, end),
+    border-color .12s steps(2, end), transform .08s steps(2, end),
+    box-shadow .08s steps(2, end);
+}
+
+#mode-switch .seg.active {
+  color: var(--hud-deep);
+  background: var(--hud-good);
+  border-color: var(--hud-cream);
+}
+
+#mode-switch .seg:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--hud-shadow);
+  background: var(--hud-tan);
+  color: var(--hud-deep);
+}
+
+/* Без второй сцены переключать нечего — шапка снова центрирует плашки счёта. */
+body.no-dice #hud {
+  justify-content: center;
+}
+
+/* Баннер результата */
+
+/* Кнопочной панели внизу больше нет: ставки и спин живут на деке автомата.
+   Баннер опускаем к самой кромке — кнопки дека (нижний край ~740 из 844) он
+   не задевает, а pointer-events: none снимает и вопрос о перехвате тапов.
+   Начинка та же пластинка, что счёт и кнопки: плоский фон, рамка цветом
+   линии, жёсткая тень, никаких скруглений и размытия. */
+#result-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(26px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 12px);
+  z-index: 12;
+  max-width: min(420px, 90vw);
+  padding: 12px 14px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.9;
+  letter-spacing: 1px;
+  background: var(--hud-card);
+  border: 2px solid var(--hud-line);
+  color: var(--hud-cream);
+  box-shadow: 4px 4px 0 var(--hud-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s steps(2, end), transform 0.25s steps(2, end);
+  font-variant-numeric: tabular-nums;
+}
+
+#result-banner.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+#result-banner b { color: var(--hud-tan); }
+
+#result-banner.lose { color: var(--hud-sage); }
+/* Проигрыш костей подписывается этим классом, а не «lose»: тот же класс несут
+   подсказки пределов ставок, и красить их в цвет ошибки значило бы смешать
+   «нельзя больше ставить» с «ты проиграл». */
+#result-banner.lose-red { border-color: var(--hud-danger); color: var(--hud-danger); }
+#result-banner.error { border-color: var(--hud-danger); color: var(--hud-danger); }
+
+/* Баннер кости и «21» поднимаются над панелью внизу: там он иначе лёг бы поверх
+   кнопок и перехватывал тапы в момент, когда игрок хочет бросить ещё или добрать. */
+body.mode-dice #result-banner,
+body.mode-bj #result-banner {
+  bottom: calc(128px + env(safe-area-inset-bottom));
+}
+
+/* Панель костей */
+
+/* Панель «21» — та же пластинка: у стола своя кнопка внизу, а не отдельный макет. */
+#dice-bar,
+#bj-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 14px);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, 92vw);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s, transform 0.25s;
+}
+
+body.mode-dice #dice-bar,
+body.mode-bj #bj-bar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+#dice-choices {
+  display: flex;
+  gap: 7px;
+}
+
+/* Выбор действия — те же сегменты, что переключатель сцен в шапке:
+   плашка цветом линии, активный становится светлой карточкой. */
+#dice-choices .choice {
+  flex: 1;
+  font: inherit;
+  font-size: 8px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 12px 4px;
+  color: var(--hud-sage);
+  background: var(--hud-card);
+  border: 2px solid var(--hud-line);
+  box-shadow: 3px 3px 0 var(--hud-shadow);
+  cursor: pointer;
+  transition: background-color .12s steps(2, end), color .12s steps(2, end),
+    border-color .12s steps(2, end), transform .08s steps(2, end),
+    box-shadow .08s steps(2, end);
+}
+
+#dice-choices .choice.active {
+  color: var(--hud-deep);
+  background: var(--hud-tan);
+  border-color: var(--hud-cream);
+}
+
+#dice-choices .choice:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--hud-shadow);
+}
+
+/* Главная кнопка — светлая плашка на тёмном фоне, как бросок в остальных
+   мини-играх: нажатие сдвигает её в тень, а не меняет цвет. У «21» та же
+   плашка: одна кнопка, меняющая только подпись между «Раздать» и «Хватит». */
+#dice-throw,
+#bj-action {
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 16px 12px;
+  background: var(--hud-tan);
+  color: var(--hud-deep);
+  border: 3px solid var(--hud-cream);
+  cursor: pointer;
+  box-shadow: 5px 5px 0 var(--hud-shadow);
+  transition: transform .08s steps(2, end), box-shadow .08s steps(2, end),
+    filter .12s steps(2, end);
+}
+
+#dice-throw:active:not(:disabled),
+#bj-action:active:not(:disabled) {
+  transform: translate(4px, 4px);
+  box-shadow: 1px 1px 0 var(--hud-shadow);
+}
+
+#dice-throw:disabled,
+#bj-action:disabled {
+  filter: grayscale(0.75);
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Счёт рядов: ранги на картах игрок складывает сам, сумма — чтобы не гадал,
+   близок ли он к перебору. pointer-events снят: строка лежит над кнопкой, и
+   ловить тап вместо неё ей не за чем. */
+#bj-totals {
+  text-align: center;
+  font-size: 10px;
+  letter-spacing: 1px;
+  line-height: 1.6;
+  color: var(--hud-cream);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  min-height: 1em;
+}
+
+#bj-totals b {
+  color: var(--hud-tan);
+}
+
+#bj-totals .over {
+  color: var(--hud-danger);
+}

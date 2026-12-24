@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>TRASH LOTO</title>
+  <script>
+    window.GAMBA_DEBUG_BOOT = new URLSearchParams(window.location.search).get('debug') === '1';
+    if (!window.GAMBA_DEBUG_BOOT) {
+      document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>');
+    }
+  </script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./assets/three/three.module.js",
+        "three/addons/": "./assets/three/addons/"
+      }
+    }
+  </script>
+  <!-- Тот же шрифт, что в охоте, гладиаторах и рыбалке: HUD мини-игр говорит
+       одной гарнитурой. Кириллица в Press Start 2P отсутствует, поэтому за
+       латиницу отвечает он, а за русские буквы — запасной шрифт системы.
+       Marck Script грузится ради карт режима: атлас печатных карт набран именно
+       этой кистью, а Caveat остаётся запасным — гарнитура едет из сети, и без неё
+       на столе легла бы подпись, набранная системным шрифтом. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Handjet:wght,ELSH@100..900,2&family=Press+Start+2P&family=Marck+Script&family=Caveat:wght@400..700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles/style.css">
+</head>
+
+<body>
+  <!-- Фоновый эквалайзер (src/bg_eq.js) лежит ПОД канвасом three.js, а не внутри
+       сцены: канвас прозрачный, поэтому полосы светятся через весь кадр на любом из
+       трёх столов и не зависят от того, куда камера уехала свайпом. Порядок в
+       разметке и есть порядок отрисовки — у слоя нет z-index. -->
+  <canvas id="bg-eq" aria-hidden="true"></canvas>
+  <div id="scene-wrap"></div>
+  <div id="frame-shade"></div>
+  <div id="grain"></div>
+
+  <div id="loading">
+    <div id="loading-text">Автомат прогревается…</div>
+    <div id="loading-bar-wrap">
+      <div id="loading-bar"></div>
+    </div>
+  </div>
+
+  <div id="hud">
+    <div id="mode-switch">
+      <!-- Порядок сегментов повторяет план зала: стол «21» слева, автомат в центре,
+           кости справа — тот же ряд, что и обход свайпом. -->
+      <button type="button" class="seg" data-mode="bj">21</button>
+      <button type="button" class="seg active" data-mode="slot">Автомат</button>
+      <button type="button" class="seg" data-mode="dice">Кости</button>
+    </div>
+    <!-- Валюта напечатана стилями (см. .counter::before): приз улетает в свою
+         плашку, и текст в ней должен оставаться одной целой цифрой. Порядок
+         плашек совпадает с порядком строк выигрыша на дисплее: деньги, длина,
+         энергия. -->
+    <div id="counters">
+      <span id="balance" class="counter">—</span>
+      <span id="length" class="counter">—</span>
+      <span id="energy" class="counter">—</span>
+    </div>
+  </div>
+
+  <div id="result-banner"></div>
+
+  <div id="dice-bar">
+    <div id="dice-choices"></div>
+    <button id="dice-throw" type="button">Бросить</button>
+  </div>
+
+  <!-- Ставку на «21» выбирают фишками на столе, поэтому кнопка одна: она же
+       раздача, же и пас дилеру. -->
+  <div id="bj-bar">
+    <div id="bj-totals"></div>
+    <button id="bj-action" type="button">Раздать</button>
+  </div>
+
+  <script type="module" src="src/boot.js"></script>
+</body>
+
+</html>
