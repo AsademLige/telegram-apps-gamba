@@ -27,6 +27,32 @@ async function loadBar(url, nodeName) {
   return barSource(node, new THREE.Box3().setFromObject(node));
 }
 
+// Блик — полоса, запечённая в canvas-текстуру, та же схема, что у блика стекла барабанов.
+function makeGlintTexture(gl) {
+  const cv = document.createElement('canvas');
+  cv.width = 512;
+  cv.height = 512;
+  const ctx = cv.getContext('2d');
+  const angle = THREE.MathUtils.degToRad(gl.ANGLE_DEG);
+  for (const band of gl.BANDS) {
+    ctx.save();
+    ctx.translate(cv.width * band.AT, cv.height / 2);
+    ctx.rotate(angle);
+    const px = band.WIDTH * cv.width;
+    const half = cv.height;
+    const grad = ctx.createLinearGradient(-px / 2, 0, px / 2, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(0.5, `rgba(255,255,255,${band.ALPHA})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(-px / 2, -half, px, half * 2);
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export async function createBarsDecor({ cfg, renderer }) {
   const group = new THREE.Group();
   group.name = 'BarsDecor';
@@ -57,7 +83,11 @@ export async function createBarsDecor({ cfg, renderer }) {
   }
 
   const bars = [];
-  for (const item of cfg.ITEMS) {
+  const glint = cfg.GLINT && cfg.GLINT.ENABLED ? cfg.GLINT : null;
+  const glintTex = glint ? makeGlintTexture(glint) : null;
+  const glintGeos = {};
+  const glintMats = [];
+  for (const [index, item] of cfg.ITEMS.entries()) {
     const src = sources[item.METAL];
     if (!src) {
       console.error(`[gamba] слиток ${item.METAL} не загружен, предмет пропущен`);
@@ -73,6 +103,29 @@ export async function createBarsDecor({ cfg, renderer }) {
     wrap.scale.setScalar(scale);
     wrap.position.set(item.POS[0], item.POS[1] + (cfg.LIFT || 0), item.POS[2]);
     wrap.rotation.y = THREE.MathUtils.degToRad(item.YAW_DEG || 0);
+    if (glint) {
+      // Золото сечения: брусок к брускy полоса не должна ложиться в одну фазу, иначе
+      // горка читается одним объектом с одним отблеском.
+      const jitter = ((index + 1) * 0.6180339887) % 1;
+      if (!glintGeos[item.METAL]) {
+        glintGeos[item.METAL] = new THREE.PlaneGeometry(src.size.x * glint.INSET, src.size.z * glint.INSET);
+      }
+      const plane = new THREE.Mesh(glintGeos[item.METAL], new THREE.MeshBasicMaterial({
+        map: glintTex,
+        color: new THREE.Color(glint.COLOR),
+        transparent: true,
+        opacity: glint.OPACITY + glint.OPACITY_JITTER * jitter,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }));
+      plane.position.y = src.size.y * (1 + glint.LIFT);
+      plane.rotation.x = -Math.PI / 2;
+      plane.rotation.z = THREE.MathUtils.degToRad(glint.JITTER_DEG * (jitter * 2 - 1));
+      plane.raycast = () => {};
+      wrap.add(plane);
+      glintMats.push(plane.material);
+    }
     group.add(wrap);
     bars.push(wrap);
   }
@@ -83,6 +136,9 @@ export async function createBarsDecor({ cfg, renderer }) {
     dispose() {
       for (const src of Object.values(sources)) src.geometry.dispose();
       for (const mat of materials) mat.dispose();
+      for (const geo of Object.values(glintGeos)) geo.dispose();
+      for (const mat of glintMats) mat.dispose();
+      if (glintTex) glintTex.dispose();
       if (group.parent) group.parent.remove(group);
     },
   };
