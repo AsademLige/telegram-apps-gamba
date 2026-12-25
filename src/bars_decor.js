@@ -30,6 +30,9 @@ async function loadBar(url, nodeName) {
 export async function createBarsDecor({ cfg, renderer }) {
   const group = new THREE.Group();
   group.name = 'BarsDecor';
+  // Затемнение гасит и альбедо, и эмиссию одним множителем: по отдельности металл
+  // остался бы светиться изнутри и читался бы как второй источник света у автомата.
+  const dim = cfg.DIM ?? 1;
 
   const sources = {};
   const materials = [];
@@ -41,12 +44,13 @@ export async function createBarsDecor({ cfg, renderer }) {
     if (!materials.includes(mat)) {
       materials.push(mat);
       if (mat.map) mat.map.anisotropy = anisotropy;
+      if (mat.color) mat.color.multiplyScalar(dim);
       // За пятном света автомата металл складывается в чёрный силуэт, поэтому блеск
       // живёт в эмиссии собственной текстуры — тот же приём, что у фишек и карт.
       if (metal.GLOW > 0 && mat.map) {
         mat.emissive = new THREE.Color(metal.GLOW_COLOR);
         mat.emissiveMap = mat.map;
-        mat.emissiveIntensity = metal.GLOW;
+        mat.emissiveIntensity = metal.GLOW * dim;
       }
     }
     sources[key] = src;
