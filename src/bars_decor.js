@@ -83,6 +83,15 @@ export async function createBarsDecor({ cfg, renderer }) {
   }
 
   const bars = [];
+  // Тень по горке считается до клонирования материала: у бруска свой множитель, и общий
+  // материал на два металла не дал бы разделить нижний брусок и корону.
+  const occl = cfg.OCCL && cfg.OCCL.ENABLED ? cfg.OCCL : null;
+  const shadeOf = (src, scale, posY) => {
+    if (!occl) return 1;
+    const top = posY + src.size.y * scale;
+    const t = THREE.MathUtils.clamp((top - occl.FLOOR_Y) / occl.SPAN, 0, 1);
+    return occl.MIN + (occl.MAX - occl.MIN) * Math.pow(t, occl.GAMMA);
+  };
   const glint = cfg.GLINT && cfg.GLINT.ENABLED ? cfg.GLINT : null;
   const glintTex = glint ? makeGlintTexture(glint) : null;
   const glintGeos = {};
@@ -93,15 +102,25 @@ export async function createBarsDecor({ cfg, renderer }) {
       console.error(`[gamba] слиток ${item.METAL} не загружен, предмет пропущен`);
       continue;
     }
-    const mesh = new THREE.Mesh(src.geometry, src.material);
+    const scale = item.LEN / Math.max(src.size.x, src.size.z);
+    const posY = item.POS[1] + (cfg.LIFT || 0);
+    const shade = shadeOf(src, scale, posY);
+    const mat = src.material.clone();
+    materials.push(mat);
+    // Тень гасит оба канала разом: эмиссия вне множителя оставила бы брусок светящимся
+    // изнутри — тот же приём, что у DIM.
+    if (shade !== 1) {
+      if (mat.color) mat.color.multiplyScalar(shade);
+      mat.emissiveIntensity *= shade;
+    }
+    const mesh = new THREE.Mesh(src.geometry, mat);
     // Декор не должен съедать тап по корпусу: луч автомата читает только его узлы.
     mesh.raycast = () => {};
     const wrap = new THREE.Group();
     wrap.add(mesh);
-    const scale = item.LEN / Math.max(src.size.x, src.size.z);
     mesh.position.set(-src.min.x - src.size.x / 2, -src.min.y, -src.min.z - src.size.z / 2);
     wrap.scale.setScalar(scale);
-    wrap.position.set(item.POS[0], item.POS[1] + (cfg.LIFT || 0), item.POS[2]);
+    wrap.position.set(item.POS[0], posY, item.POS[2]);
     wrap.rotation.y = THREE.MathUtils.degToRad(item.YAW_DEG || 0);
     if (glint) {
       // Золото сечения: брусок к брускy полоса не должна ложиться в одну фазу, иначе
@@ -114,7 +133,7 @@ export async function createBarsDecor({ cfg, renderer }) {
         map: glintTex,
         color: new THREE.Color(glint.COLOR),
         transparent: true,
-        opacity: glint.OPACITY + glint.OPACITY_JITTER * jitter,
+        opacity: (glint.OPACITY + glint.OPACITY_JITTER * jitter) * Math.pow(shade, glint.GLINT ?? 1),
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
