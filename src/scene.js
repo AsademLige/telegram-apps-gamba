@@ -7,6 +7,7 @@ import { createCardsStage } from './cards_model.js';
 import { createBJStage } from './blackjack_model.js';
 import { createChipsDecor } from './chips_decor.js';
 import { createBarsDecor } from './bars_decor.js';
+import { createChromaticAberration } from './chromatic.js';
 import { createBgEq } from './bg_eq.js';
 import {
   CAMERA_FOV, CAMERA_POSITION, CAMERA_RISE, FIT_CROP, FIT_CROP_X, FIT_CENTER_IGNORE,
@@ -55,6 +56,7 @@ import {
   MACHINE_HIT_ENABLED, MACHINE_HIT_NODES, MACHINE_HIT_COOLDOWN_MS, MACHINE_HIT_WORDS,
   MACHINE_HIT_WORD_MS, MACHINE_HIT_SOUND, MACHINE_HIT_SHAKE, MACHINE_HIT_SPIN, MACHINE_HIT_STREAK,
   BARS_DECOR,
+  CHROMATIC,
 } from './config.js';
 import { unlockAudio, preloadSounds, playSound } from './sound.js';
 
@@ -1070,6 +1072,18 @@ export async function initScene(onProgress) {
   // renderer наружу для проверки кадров вручную: в скрытой вкладке цикл отрисовки стоит.
   sceneState.renderer = renderer;
 
+  // Кадр либо идёт через постпроход, либо рисуется прямо на канву — как до него.
+  // Отказ (не создалась цель рендера, кончилась видеопамять) не должен ронять сцену.
+  let renderFrame = () => renderer.render(scene, camera);
+  if (CHROMATIC.ENABLED) {
+    try {
+      sceneState.chromatic = createChromaticAberration({ renderer, cfg: CHROMATIC });
+      renderFrame = () => sceneState.chromatic.render(scene, camera);
+    } catch (error) {
+      console.error('[gamba] хромическая аберрация не поднялась, кадр идёт без неё', error);
+    }
+  }
+
   scene = new THREE.Scene();
 
   camera = new THREE.PerspectiveCamera(CAMERA_FOV, innerWidth / innerHeight, 0.05, 20);
@@ -1427,7 +1441,7 @@ export async function initScene(onProgress) {
     sceneState.cards?.update(dt, now, sceneState.mode === 'dice');
     sceneState.bj?.update(dt, now, sceneState.mode === 'bj');
     sceneState.ui.update(dt);
-    renderer.render(scene, camera);
+    renderFrame();
   };
 
   const clock = new THREE.Clock();
