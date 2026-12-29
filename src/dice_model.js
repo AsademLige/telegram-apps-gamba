@@ -35,6 +35,7 @@ export const TUNE = {
   DICE_TRAY: { inner: [0.27, 0.27] },
   DICE_TABLE_FIT: { scale: 1.6, top: 0.525, offset: [0, 0, 0], fitCutY: 0 },
   DICE_TABLE_FELT: { ENABLED: true, NODE: 'RedDisc', OVERHANG: 0.60, SPREAD: 1 },
+  DICE_FELT_SHADE: { ENABLED: true, FAR: 0.15, NEAR: 1.0, GAMMA: 1.5, FROM: 0, TO: 0.30 },
   DICE_TABLE_ENV_INTENSITY: 0.12,
   DICE_TABLE_BAG_DIM: 0.25,
   DICE_TABLE_BAG_NODES: ['BagInner', 'BagOuter'],
@@ -129,6 +130,7 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
         envIntensity: cfg.DICE_TABLE_ENV_INTENSITY,
         bagDim: cfg.DICE_TABLE_BAG_DIM, bagNodes: cfg.DICE_TABLE_BAG_NODES,
         felt: cfg.DICE_TABLE_FELT,
+        feltShade: cfg.DICE_FELT_SHADE,
       },
       group, fitObjects,
     });

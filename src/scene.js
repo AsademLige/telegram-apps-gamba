@@ -6,6 +6,7 @@ import { createModelUi } from './model_ui.js';
 import { createCardsStage } from './cards_model.js';
 import { createBJStage } from './blackjack_model.js';
 import { createChipsDecor } from './chips_decor.js';
+import { createDealer } from './dealer_model.js';
 import { createBarsDecor } from './bars_decor.js';
 import { createChromaticAberration } from './chromatic.js';
 import { createBgEq } from './bg_eq.js';
@@ -14,7 +15,7 @@ import {
   FIT_EXCLUDE_BELOW_Y, FIT_BOTTOM_CLEARANCE, FIT_SHIFT_X, FIT_NODES,
   MACHINE_FACE_FACTOR, MODEL_URL,
   SPIN_DURATION, REEL_STOP_STAGGER, ANIM_DEADLINE_FACTOR, HOTSPOTS_ENABLED, TAP_MOVE_LIMIT,
-  REEL_INERTIA_ENABLED, REEL_OVERSHOOT_DEG, REEL_SETTLE_TIME,
+  REEL_INERTIA_ENABLED, REEL_OVERSHOOT_DEG, REEL_SETTLE_TIME, REEL_LAND_LEAD_S,
   LEVER_ENABLED, LEVER_PULL_DEG, LEVER_DIRECTION, LEVER_REST_DEG, LEVER_PIVOT,
   IDLE_SWAY_ENABLED, IDLE_SWAY_DEG, IDLE_SWAY_PERIOD_S,
   IDLE_SWAY_STOP_ON_SPIN, IDLE_SWAY_FADE_S,
@@ -25,17 +26,19 @@ import {
   MACHINE_SHADOW_ENABLED, SHADOW_MAP_SIZE, SHADOW_SOFTNESS, SHADOW_NORMAL_BIAS,
   GLASS_SHINE_ENABLED, GLASS_OPACITY, GLASS_ROUGHNESS, GLASS_CLEARCOAT, GLASS_CLEARCOAT_ROUGHNESS, GLASS_ENV_INTENSITY,
   GLASS_GLINT_ENABLED, GLASS_GLINT_OPACITY, GLASS_GLINT_ANGLE_DEG, GLASS_GLINT_DRIFT, GLASS_GLINT_INSET, GLASS_GLINT_BANDS,
-  DICE_ENABLED, DICE_URL, DICE_ALT, DICE_TABLE_URL, DICE_TABLE_FIT, DICE_TABLE_ENV_INTENSITY, DICE_TABLE_BAG_DIM, DICE_TABLE_BAG_NODES, DICE_TABLE_FELT, DICE_FIT_EXCLUDE_NODES, DICE_STAGE_POS, DICE_PIVOT, DICE_TURN_TIME,
+  DICE_ENABLED, DICE_URL, DICE_ALT, DICE_TABLE_URL, DICE_TABLE_FIT, DICE_TABLE_ENV_INTENSITY, DICE_TABLE_BAG_DIM, DICE_TABLE_BAG_NODES, DICE_TABLE_FELT, DICE_FELT_SHADE, DICE_FIT_EXCLUDE_NODES, DICE_STAGE_POS, DICE_PIVOT, DICE_TURN_TIME,
   MODE_FADE_ENABLED, MODE_FADE_TIME, MODE_FADE_DARK, MODE_FADE_LAG,
   PRIME_DICE_ENABLED, PRIME_DICE_DT,
   DICE_FIT_CROP, DICE_FIT_BOTTOM_CLEARANCE, DICE_FIT_BOTTOM_CLEARANCE_CARDS, DICE_KEY_LIGHT_INTENSITY, DICE_KEY_LIGHT_DIR,
   DICE_SPOT_ENABLED, DICE_SPOT, DICE_HEMI_INTENSITY,
-  DICE_FACE_CAMERA, DICE_STAGE_YAW_DEG, DICE_COIN_STREAM, DICE_REDROP,
+  DICE_FACE_CAMERA, DICE_STAGE_YAW_DEG, DICE_COIN_STREAM, DICE_TICKET_STREAM, DICE_REDROP,
   DICE_COIN_SOUND, DICE_COIN_SOUND_SCALE,
   DICE_FALL_SOUND, DICE_FALL_SOUND_PAIR,
   CARD_SOUND, CARD_SOUND_SECOND,
   BJ_ENABLED, BJ_STAGE_POS, BJ_STAGE_YAW_DEG, BJ_TABLE, BJ_SPOT_ENABLED, BJ_SPOT,
-  BJ_KEY_LIGHT_INTENSITY, BJ_KEY_LIGHT_DIR, BJ_HEMI_INTENSITY, BJ_CARDS, BJ_CHIPS, BJ_PROPS,
+  BJ_KEY_LIGHT_INTENSITY, BJ_KEY_LIGHT_DIR, BJ_HEMI_INTENSITY, BJ_CARDS, BJ_CHIPS, BJ_PROPS, BJ_MARKERS,
+  BJ_COIN_STREAM, BJ_COIN_SOUND, BJ_COIN_SOUND_SCALE, BJ_BET_SOUND,
+  DEALER,
   BJ_FIT_SHIFT_X,
   BJ_FIT_CROP, BJ_FIT_BOTTOM_CLEARANCE, MODE_ORDER, STAGE_SWAY, SWIPE,
   DICE_CARDS, DICE_CARD_TILES, DICE_CHOICES, DICE_MODE, DICE_CHIPS,
@@ -60,7 +63,7 @@ import {
 } from './config.js';
 import { unlockAudio, preloadSounds, playSound } from './sound.js';
 
-export const sceneState = { sm: null, ui: null, ready: false, fit: null, fitDist: 0, mode: 'slot' };
+export const sceneState = { sm: null, ui: null, ready: false, fit: null, fitDist: 0, mode: 'slot', dealers: { dice: null, bj: null } };
 
 let renderer, scene, camera;
 let onModelAction = null;
@@ -483,11 +486,14 @@ function collectTargetFor(nodeId, hostGroup) {
 
 const slotHost = () => sceneState.sm?.group;
 const diceHost = () => sceneState.dm?.group;
+const bjHost = () => sceneState.bj?.group;
 
 const coinTarget = collectTargetFor(COIN_STREAM.COLLECT_TARGET, slotHost);
 const energyTarget = collectTargetFor(ENERGY_STREAM.COLLECT_TARGET, slotHost);
 const ticketTarget = collectTargetFor(TICKET_STREAM.COLLECT_TARGET, slotHost);
 const diceCoinTarget = collectTargetFor(DICE_COIN_STREAM.COLLECT_TARGET, diceHost);
+const diceTicketTarget = collectTargetFor(DICE_TICKET_STREAM.COLLECT_TARGET, diceHost);
+const bjCoinTarget = collectTargetFor(BJ_COIN_STREAM.COLLECT_TARGET, bjHost);
 
 // Порядок задаёт, что игрок увидит первым; id — плашка счёта, какую цифру крутить.
 const prizeStreams = (prizes) => [
@@ -566,6 +572,8 @@ sceneState.clearPrizes = () => {
   sceneState.energyStage?.clear();
   sceneState.ticketStage?.clear();
   sceneState.diceCoinStage?.clear();
+  sceneState.diceTicketStage?.clear();
+  sceneState.bjCoinStage?.clear();
 };
 
 // Счёт трогать рано, пока хоть один приз в полёте; страховка по часам держит ожидание конечным.
@@ -573,7 +581,8 @@ sceneState.waitForPrizes = async (timeoutMs = 4000) => {
   const t0 = performance.now();
   while (performance.now() - t0 < timeoutMs) {
     if (!sceneState.coinStage?.isBusy() && !sceneState.energyStage?.isBusy()
-      && !sceneState.ticketStage?.isBusy() && !sceneState.diceCoinStage?.isBusy()) return;
+      && !sceneState.ticketStage?.isBusy() && !sceneState.diceCoinStage?.isBusy()
+      && !sceneState.diceTicketStage?.isBusy() && !sceneState.bjCoinStage?.isBusy()) return;
     await waitMs(50);
   }
 };
@@ -594,18 +603,58 @@ async function redropDice(dm) {
   }
 }
 
-// Порядок финиша: кость взрывается монетами → горсть уходит в счёт → на пустой стол
-// сверху падают новые кости. Каждый шаг ждёт предыдущий, иначе следующий обрывает кадр
-// на середине движения.
-sceneState.showDiceWin = async (award) => {
-  const stage = sceneState.diceCoinStage;
+// Награда принадлежит столу, который игрок видит: дилер текущего режима разводит руки на
+// GESTURE.HOLD_MS. Зовётся там, где выплата уже решена, а не там, где горсть долетела, —
+// иначе жест стартовал бы с задержкой на всё время разлёта монет.
+function celebrateDealer() {
+  sceneState.dealers?.[sceneState.mode]?.celebrate?.();
+}
+
+// Проигрыш тот же стол, что и награда: насмешку показывает дилер текущего режима, и
+// только когда она настроена (DEALER.LOSS.ENABLED). Момент — решение о провале, а не
+// уход ставки в стойку: иначе смех стартовал бы с задержкой на всю анимацию фишек.
+function mockDealer() {
+  sceneState.dealers?.[sceneState.mode]?.mock?.();
+}
+
+// Приветствие принадлежит первому заходу за стол: игрок, который приходит сюда третий
+// раз, танцующего дилера уже видел. Поэтому имена столов копятся в greeted — и только
+// GREET.ON_EVERY_SWITCH: true возвращает встречу на каждый переход.
+const greeted = new Set();
+
+function greetDealer(mode) {
+  const greet = DEALER.GREET;
+  if (!greet || greet.ENABLED === false) return;
+  if (greet.ON_EVERY_SWITCH !== true && greeted.has(mode)) return;
+  greeted.add(mode);
+  sceneState.dealers?.[mode]?.greet?.();
+}
+
+// Порядок финиша: кость взрывается призом → горсть уходит в счёт → на пустой стол сверху
+// падают новые кости. Каждый шаг ждёт предыдущий, иначе следующий обрывает кадр на середине
+// движения. Сантиметры зовут билеты и вытесняют фишки: на один исход один поток, иначе
+// горсть за деньги спорит с той самой цифрой, ради которой бросок и ждали.
+sceneState.showDiceWin = async (award, length = 0) => {
   const dm = sceneState.dm;
-  if (!DICE_COIN_STREAM.ENABLED || !stage || !dm || !(award > 0)) return false;
+  const useTicket = DICE_TICKET_STREAM.ENABLED && length > 0 && !!sceneState.diceTicketStage;
+  const cfg = useTicket ? DICE_TICKET_STREAM : DICE_COIN_STREAM;
+  const stage = useTicket ? sceneState.diceTicketStage : sceneState.diceCoinStage;
+  const units = useTicket ? length : award;
+  // Нечего выдавать — бросок проигран, и дилер над ним насмехается. Решение живёт здесь, а
+  // не в game.js: сюда приходит уже посчитанная выплата, и та же точка решает награду.
+  if (!(units > 0)) {
+    mockDealer();
+    return false;
+  }
+  // Жест идёт от выплаты, а не от горсти: с выключенным потоком награда всё равно есть.
+  celebrateDealer();
+  if (!cfg.ENABLED || !stage || !dm) return false;
   const points = dm.dice.map((die) => die.position.clone());
-  const count = Math.round(award * DICE_COIN_STREAM.PER_AWARD);
+  const count = Math.round(units * cfg.PER_AWARD);
   const n = stage.burst(count, points);
   if (!n) return false;
-  if (DICE_COIN_SOUND) {
+  // Звук остаётся монетным: билета в реестре нет, и в автомате бумажка тоже безголоса.
+  if (!useTicket && DICE_COIN_SOUND) {
     const fill = Math.min(1, n / DICE_COIN_SOUND_SCALE.FULL_AT);
     playSound(DICE_COIN_SOUND, {
       volume: DICE_COIN_SOUND_SCALE.ENABLED
@@ -616,11 +665,11 @@ sceneState.showDiceWin = async (award) => {
   // Кости гаснут в том же кадре, что и взрыв: целая пара на разлетевшейся кости выглядит багом отрисовки.
   for (const die of dm.dice) die.visible = false;
   try {
-    // Куча должна улечься до втягивания: монета, сорванная на лету, рассыпает весь поток.
-    await waitMs(DICE_COIN_STREAM.HOLD_MS);
+    // Куча должна улечься до втягивания: приз, сорванный на лету, рассыпает весь поток.
+    await waitMs(cfg.HOLD_MS);
     sceneState.onCollect?.([{
-      id: DICE_COIN_STREAM.COLLECT_TARGET,
-      ms: collectSpanMs(n, DICE_COIN_STREAM.COLLECT_STAGGER_S),
+      id: cfg.COLLECT_TARGET,
+      ms: collectSpanMs(n, cfg.COLLECT_STAGGER_S),
     }]);
     stage.collect();
     await sceneState.waitForPrizes();
@@ -631,7 +680,77 @@ sceneState.showDiceWin = async (award) => {
   return true;
 };
 
-// DICE_RESULT_CAM_TILT_DEG > 0: у вертикального взгляда up камеры совпадает с направлением, и кадр проворачивается скачком.
+// Ставка на сукне решает исход вместе с картами: в плюсе горстка бьёт фишками по тому
+// же сценарию, что кость (взрыв → горка → втягивание в счёт), в провале схлопывается в
+// точку, в ничьей уезжает обратно в стойку. Горстка гаснет в кадре взрыва: целая башня над
+// разлетающимися жетонами читалась бы как вторая ставка, а не как сыгранная.
+async function bjBetToCoins(bm, stage, award) {
+  // Ставка обязана лежать на сукне: с выключенным BET_SPOT нечего ни гасить, ни взрывать —
+  // жетоны ударили бы по стойке, а прежний стол фишек от ставки не знает.
+  if (!bm.vanishBet()) return false;
+  const from = bm.betPosition();
+  if (!from) return false;
+  const count = Math.round(award * BJ_COIN_STREAM.PER_AWARD);
+  const n = stage.burst(count, [from]);
+  if (!n) {
+    bm.releaseBet();
+    return false;
+  }
+  if (BJ_COIN_SOUND) {
+    const fill = Math.min(1, n / BJ_COIN_SOUND_SCALE.FULL_AT);
+    playSound(BJ_COIN_SOUND, {
+      volume: BJ_COIN_SOUND_SCALE.ENABLED
+        ? BJ_COIN_SOUND_SCALE.MIN + (BJ_COIN_SOUND_SCALE.MAX - BJ_COIN_SOUND_SCALE.MIN) * fill
+        : 1,
+    });
+  }
+  try {
+    // Куча обязана улечься до втягивания: сорванный на лету приз рассыпает весь поток.
+    await waitMs(BJ_COIN_STREAM.HOLD_MS);
+    sceneState.onCollect?.([{
+      id: BJ_COIN_STREAM.COLLECT_TARGET,
+      ms: collectSpanMs(n, BJ_COIN_STREAM.COLLECT_STAGGER_S),
+    }]);
+    stage.collect();
+    await sceneState.waitForPrizes();
+  } finally {
+    // Монеты дошли или оборвались — горстка в любом случае возвращается в стойку, иначе
+    // следующего раунда игрок не сделает той же фишкой.
+    bm.releaseBet();
+  }
+  return true;
+}
+
+sceneState.showBJWin = (award) => {
+  const bm = sceneState.bj;
+  const stage = sceneState.bjCoinStage;
+  if (!(award > 0)) return Promise.resolve(false);
+  // Жест привязан к выплате, а не к горсти: с выключенным BJ_COIN_STREAM награда всё
+  // равно есть, и дилер обязан её отметить.
+  celebrateDealer();
+  if (!BJ_COIN_STREAM.ENABLED || !bm || !stage) return Promise.resolve(false);
+  return bjBetToCoins(bm, stage, award);
+};
+
+// Провал: ставка просто уходит со стола, а домой встаёт без движения — игрок смотрит на
+// карты и баннер, а возвращения горстки в стойку через весь кадр он не заметил бы.
+sceneState.loseBJBet = async () => {
+  const bm = sceneState.bj;
+  // Насмешка идёт от проигранной раздачи, а не от горстки на сукне: с выключенным
+  // BET_SPOT ставка не исчезает, но проигрыш от этого проигрышем быть не перестаёт.
+  mockDealer();
+  if (!bm || !bm.vanishBet()) return false;
+  await waitMs(((BJ_CHIPS.BET_SPOT && BJ_CHIPS.BET_SPOT.VANISH_TIME_S) || 0) * 1000 + 40);
+  bm.releaseBet();
+  return true;
+};
+
+// Ничья: деньги равны, и фишки остаются игрока — они едут в стойку тем же поездом, что
+// пришли. Ставка на столе при этом держится до конца фразы сервера, а не до баннера.
+sceneState.returnBJBet = () => Promise.resolve(!!sceneState.bj?.returnBet());
+
+// DICE_RESULT_CAM_TILT_DEG > 0: у вертикального взгляда up камеры совпадает с направлением,
+// и кадр проворачивается скачком.
 function diceTopPose() {
   const dm = sceneState.dm;
   if (!dm || !dm.dice.length) return null;
@@ -709,6 +828,12 @@ function bjResultPose() {
   if (!box || box.isEmpty()) return null;
   if (BJ_RESULT_CAM.INCLUDE_DECK && bj.deck) {
     box.expandByPoint(bj.deck.getWorldPosition(new THREE.Vector3()));
+  }
+  // Горстка ставки лежит над рамкой дилера — за габаритом карт, и без неё подъезд резал бы
+  // ставку по верхнему краю кадра именно там, где игрок ждёт деньги.
+  if (BJ_RESULT_CAM.INCLUDE_BET && bj.betTopPoint) {
+    const bet = bj.betTopPoint();
+    if (bet) box.expandByPoint(bet);
   }
   const aspect = innerWidth / innerHeight;
   if (!Number.isFinite(aspect) || aspect <= 0) return null;
@@ -885,7 +1010,9 @@ export function setMode(mode) {
   turn.to = sphericalOf(to);
   turn.fromTarget = from.target.clone();
   turn.toTarget = to.target.clone();
-  return new Promise((res) => { turn.onDone = res; });
+  // Встреча игрока — уже на месте, а не в развороте: подъезд камеры идёт DICE_TURN_TIME,
+  // и засечённое от касания вкладки приветствие отиграло бы четверть танца боком.
+  return new Promise((res) => { turn.onDone = res; }).then(() => { greetDealer(mode); });
 }
 
 sceneState.updateTurn = (nowMs) => {
@@ -1101,7 +1228,7 @@ export async function initScene(onProgress) {
     modelUrl: MODEL_URL,
     tune: {
       SPIN_DURATION, REEL_STOP_STAGGER, ANIM_DEADLINE_FACTOR,
-      REEL_INERTIA_ENABLED, REEL_OVERSHOOT_DEG, REEL_SETTLE_TIME,
+      REEL_INERTIA_ENABLED, REEL_OVERSHOOT_DEG, REEL_SETTLE_TIME, REEL_LAND_LEAD_S,
       LEVER_ENABLED, LEVER_PULL_DEG, LEVER_DIRECTION, LEVER_REST_DEG, LEVER_PIVOT,
       TAUNT: MACHINE_HIT_SPIN,
       ENV_INTENSITY,
@@ -1213,7 +1340,7 @@ export async function initScene(onProgress) {
         DICE_SETTLE_SPEED, DICE_SETTLE_SPIN, DICE_SETTLE_FRAMES, DICE_SETTLE_SNAP_TIME, DICE_PAIR_GAP,
         DICE_PHYSICS, DICE_REDROP,
         DICE_FACE_VALUE, DICE_TRAY, DICE_ALT, DICE_TABLE_FIT, DICE_TABLE_ENV_INTENSITY,
-        DICE_TABLE_BAG_DIM, DICE_TABLE_BAG_NODES, DICE_TABLE_FELT,
+        DICE_TABLE_BAG_DIM, DICE_TABLE_BAG_NODES, DICE_TABLE_FELT, DICE_FELT_SHADE,
         DICE_HINT_ENABLED: DICE_CARDS.DICE_HINT_ENABLED,
         DICE_HINT_SCALE: DICE_CARDS.DICE_HINT_SCALE,
         DICE_HINT_COLOR: DICE_CARDS.DICE_HINT_COLOR,
@@ -1296,6 +1423,20 @@ export async function initScene(onProgress) {
         console.error('[gamba] фишки не загрузились', error);
       }
     }
+    // Дилер встаёт до раздачи слоёв и снятия баз: он часть стола, а не надстройка —
+    // гаснится его светом и уходит на его слой. В fitObjects его нет намеренно:
+    // персонаж не должен двигать камеру, иначе обод стола уехал бы под костями.
+    if (DEALER.ENABLED) {
+      try {
+        const dealer = await createDealer({ cfg: DEALER, renderer, stage: 'dice' });
+        if (dealer) {
+          dm.group.add(dealer.group);
+          sceneState.dealers.dice = dealer;
+        }
+      } catch (error) {
+        console.error('[gamba] дилер костей не загружен', error);
+      }
+    }
     scene.add(dm.group);
     isolateStage(dm.group, LAYER_DICE);
     stageGroups.dice = dm.group;
@@ -1324,7 +1465,23 @@ export async function initScene(onProgress) {
         isolateStage(stage.group, LAYER_DICE);
         sceneState.diceCoinStage = stage;
       } catch (error) {
-        console.error('[gamba] монеты костей не загрузились', error);
+        console.error(`[gamba] ${DICE_COIN_STREAM.NAME} не загрузились`, error);
+      }
+    }
+    // Второй поток той же площадки: билет живёт рядом с фишкой и берёт кадр на себя,
+    // только когда в броске выпала длина.
+    if (DICE_TICKET_STREAM.ENABLED) {
+      try {
+        const stage = await createPrizeStage({
+          modelUrl: DICE_TICKET_STREAM.URL,
+          stream: DICE_TICKET_STREAM,
+          rotDeg: DICE_TICKET_STREAM.ROT_DEG,
+        });
+        dm.group.add(stage.group);
+        isolateStage(stage.group, LAYER_DICE);
+        sceneState.diceTicketStage = stage;
+      } catch (error) {
+        console.error('[gamba] билеты костей не загрузились', error);
       }
     }
   }
@@ -1335,6 +1492,7 @@ export async function initScene(onProgress) {
     try {
       const bm = await createBJStage({
         cardsCfg: BJ_CARDS, chipsCfg: BJ_CHIPS, tableCfg: BJ_TABLE, propsCfg: BJ_PROPS, renderer,
+        markersCfg: BJ_MARKERS,
       });
       bm.group.position.set(...BJ_STAGE_POS);
       // Стол смотрит на камеру тем же правилом, что и кости: поза кадрируется вдоль
@@ -1356,6 +1514,19 @@ export async function initScene(onProgress) {
         bm.group.add(bjKey);
       }
       bm.group.add(new THREE.HemisphereLight(HEMI_SKY_COLOR, HEMI_GROUND_COLOR, BJ_HEMI_INTENSITY));
+      // Тот же порядок, что на костях: дилер до слоёв и баз, чтобы гаснуться светом
+      // своего стола, и мимо fitObjects, чтобы не двигать камеру.
+      if (DEALER.ENABLED) {
+        try {
+          const dealer = await createDealer({ cfg: DEALER, renderer, stage: 'bj' });
+          if (dealer) {
+            bm.group.add(dealer.group);
+            sceneState.dealers.bj = dealer;
+          }
+        } catch (error) {
+          console.error('[gamba] дилер «21» не загружен', error);
+        }
+      }
       scene.add(bm.group);
       isolateStage(bm.group, LAYER_BJ);
       stageGroups.bj = bm.group;
@@ -1363,10 +1534,15 @@ export async function initScene(onProgress) {
       // Стол виден только в своём режиме: под автоматом он лёг бы тёмным диском в кадр.
       bm.group.visible = sceneState.mode === 'bj';
       sceneState.bj = bm;
-      if (CARD_SOUND.ENABLED) {
+      if (CARD_SOUND.ENABLED || BJ_BET_SOUND.ENABLED) {
         bm.setOnCue((cue, voice) => {
           // Щёлкает только видимое: состояние стола догоняется на чужом кадре.
           if (sceneState.mode !== 'bj') return;
+          if (cue === 'bet') {
+            if (BJ_BET_SOUND.ENABLED) playSound(BJ_BET_SOUND.SOUND);
+            return;
+          }
+          if (!CARD_SOUND.ENABLED) return;
           const name = cue === 'flip' ? CARD_SOUND.FLIP : CARD_SOUND.DEAL;
           if (!name) return;
           const second = CARD_SOUND_SECOND;
@@ -1374,6 +1550,22 @@ export async function initScene(onProgress) {
         });
       }
       collectStageFade('bj');
+      // Монеты выигрыша сыплются из фишек и живут в группе стола: свой слой гашения,
+      // тот же прожектор, никакой принадлежности к лотку автомата.
+      if (BJ_COIN_STREAM.ENABLED) {
+        try {
+          const stage = await createPrizeStage({
+            modelUrl: BJ_COIN_STREAM.URL,
+            stream: BJ_COIN_STREAM,
+            rotDeg: BJ_COIN_STREAM.ROT_DEG,
+          });
+          bm.group.add(stage.group);
+          isolateStage(stage.group, LAYER_BJ);
+          sceneState.bjCoinStage = stage;
+        } catch (error) {
+          console.error(`[gamba] ${BJ_COIN_STREAM.NAME} не загрузились`, error);
+        }
+      }
     } catch (error) {
       console.error('[gamba] стол «21» не поднялся', error);
     }
@@ -1429,6 +1621,8 @@ export async function initScene(onProgress) {
     sceneState.energyStage?.update(dt, energyTarget);
     sceneState.ticketStage?.update(dt, ticketTarget);
     sceneState.diceCoinStage?.update(dt, diceCoinTarget);
+    sceneState.diceTicketStage?.update(dt, diceTicketTarget);
+    sceneState.bjCoinStage?.update(dt, bjCoinTarget);
     updateFlash(dt);
     sceneState.applyIdleSway(now, dt);
     sceneState.updateGlass?.(dt);
@@ -1440,6 +1634,10 @@ export async function initScene(onProgress) {
     // Пульс гасится вне режима костей: иначе выбранная карта горела бы под автоматом.
     sceneState.cards?.update(dt, now, sceneState.mode === 'dice');
     sceneState.bj?.update(dt, now, sceneState.mode === 'bj');
+    // Дилер дышит на обоих столах: пластина чужого стола не рисуется слоем, а фаза
+    // должна догонять, чтобы на переходе персонаж не начинал вдох заново. Полосы зала
+    // отдаются ему же: блик красит тот же трек, что и эквалайзер, а не свой FFT.
+    for (const key of SIDE_STAGES) sceneState.dealers?.[key]?.update(dt, sceneState.bgEq);
     sceneState.ui.update(dt);
     renderFrame();
   };

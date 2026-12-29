@@ -5,17 +5,25 @@ import { sceneState, setModelActionHandler, setMode } from './scene.js';
 import {
   REEL_SYMBOL_MAP, FALLBACK_BETS, RESULT_DELAY_MS, RESULT_BANNER_HIDE_MS,
   SPIN_API_TIMEOUT_MS, BET_LIMIT_HINT_MS, WIN_ON_SCREEN_ENABLED, RESULT_CAM_EARLY,
+  BET_DEDUCT,
+  SPIN_DURATION, REEL_STOP_STAGGER, REEL_SOUND, REEL_ROLL_SYNC, LEVER_SOUND_SYNC,
   COIN_STREAM, ENERGY_STREAM, TICKET_STREAM,
   DICE_ENABLED, DICE_CHOICES, DICE_CHOICE_LABELS, DICE_DEFAULT_CHOICE, DICE_CARDS,
   DICE_MODE,
   DICE_API_TIMEOUT_MS, DICE_BANNER_DELAY_MS, DICE_COOLDOWN_BANNER_MS,
-  DICE_LOSE_TEXT, DICE_LOSE_KIND, DICE_LOSE_BANNER_HIDE_MS,
+  DICE_LOSE_TEXT, DICE_LOSE_KIND, DICE_LOSE_BANNER_HIDE_MS, DICE_LENGTH_BANNER_MS,
   BJ_ENABLED, BJ_BETS, BJ_BAR, BJ_TEXT, BJ_API_TIMEOUT_MS, BJ_RESULT_HOLD_MS,
   MACHINE_HIT_STREAK,
   MODE_ORDER,
   TICKER_WIN_TEXT, TICKER_LOSE_TEXT, LEVER_SOUND, BET_SOUND,
+  BJ_CHIP_SOUND,
+  SOUND_ENABLED, SOUND_UI,
 } from './config.js';
-import { playSound } from './sound.js';
+import { playSound, isMuted, setMuted } from './sound.js';
+import { maybeRunTutorial } from './onboarding.js';
+// startMusic снимает кнопку с того же касания: игрок заглушил до первого жеста, трек
+// не заводился, и после включения его больше никто не позовёт.
+import { startMusic } from './music.js';
 
 const G = {
   money: 0,
@@ -69,15 +77,19 @@ export function renderCounters() {
 }
 
 // Цифра растёт во время полёта очереди призов, в ногу с втягиванием.
-function accrueCounter(id, from, to, ms) {
+// flash=false — бег без вспышки: набухание и крем стоят за наградой, списание ставки
+// не должно выглядеть как то же самое событие в обратную сторону.
+function accrueCounter(id, from, to, ms, flash = true) {
   const node = el(id);
   if (!node) return;
   stopAccrual(node);
   // Без перечитки layout класс не переставляет ключевой кадр — вспышка не повторится.
   void node.offsetWidth;
   if (to - from === 0 || ms <= 0) { node.textContent = String(to); return; }
-  node.style.setProperty('--accrue-ms', `${Math.round(ms)}ms`);
-  node.classList.add('accrue');
+  if (flash) {
+    node.style.setProperty('--accrue-ms', `${Math.round(ms)}ms`);
+    node.classList.add('accrue');
+  }
   const span = to - from;
   const t0 = performance.now();
   node.__accrueTo = to;
@@ -243,6 +255,9 @@ export async function spin() {
   G.busy = true;
   ui()?.setBusy(true);
 
+  // Ставка известна до запроса и не меняется пока спин занят: её и списываем с плашки.
+  const staked = bet();
+
   try {
     const payload = await requestSpin();
 
@@ -252,16 +267,50 @@ export async function spin() {
     }
 
     // Снимок строго до applyUser: иначе цифрам не от чего начинать бег.
-    accrualBase = counterSnapshot();
+    // База уже урезана на ставку: приз на кружке стартует от списанного числа,
+    // иначе наградная вспышка вернула бы стейк на плашку на пару кадров.
+    const before = counterSnapshot();
+    accrualBase = BET_DEDUCT.ENABLED ? { ...before, money: before.money - staked } : before;
     applyUser(payload.user);
     applyStats(payload.user);
 
     // Итог известен до анимации: барабаны лишь показывают серверный спин.
     const match = matchMoment(payload.reels);
+    let leverVoice = null;
     await sceneState.sm.spin(payload.reels.map((i) => REEL_SYMBOL_MAP[i]), {
       onLeverEnd: RESULT_CAM_EARLY ? () => sceneState.goToReels() : null,
       // Звук на касании рукояти: раньше — опередил бы движение.
-      onLeverPull: LEVER_SOUND ? () => playSound(LEVER_SOUND) : null,
+      onLeverPull: LEVER_SOUND ? () => { leverVoice = playSound(LEVER_SOUND); } : null,
+      onSpinStart: () => {
+        // Списывание в тот же кадр, где срываются барабаны: игрок платит за то, что уже
+        // увидел. Вспышка награды здесь не к месту — вниз цифра идёт без неё.
+        if (BET_DEDUCT.ENABLED) {
+          accrueCounter('balance', before.money, before.money - staked, BET_DEDUCT.RUN_MS, false);
+        }
+        // Хвост рычага — тот же скрежет, что и прокрутка: поверх гула он читался бы как
+        // один громкий шум, и барабаны терялись. Гаснет на том же кадре, где срывается первый.
+        if (leverVoice && LEVER_SOUND_SYNC.ENABLED) {
+          leverVoice.fadeOut(LEVER_SOUND_SYNC.LEAD_S, LEVER_SOUND_SYNC.FADE_S);
+        }
+        if (!REEL_SOUND.ENABLED || !REEL_SOUND.ROLL) return;
+        const roll = playSound(REEL_SOUND.ROLL);
+        // Гул обрывается вместе с последним барабаном, а не с концом файла: окно собрано
+        // из тех же констант, что крутят стрелки, и следует за ними при любой правке темпа.
+        if (roll && REEL_ROLL_SYNC.ENABLED) {
+          const land = (sceneState.sm.reels.length - 1) * REEL_STOP_STAGGER
+            + SPIN_DURATION + REEL_ROLL_SYNC.TAIL_S;
+          roll.fadeOut(Math.max(0, land - REEL_ROLL_SYNC.FADE_S), REEL_ROLL_SYNC.FADE_S);
+        }
+      },
+      // Кадр, где барабан встал: удар снимается на REEL_LAND_LEAD_S раньше, чтобы его
+      // вершина (внутри банки она не в нуле) пришлась ровно на останов.
+      onReelLand: (i) => {
+        if (!REEL_SOUND.ENABLED || !REEL_SOUND.SET) return;
+        playSound(REEL_SOUND.SET, {
+          volume: REEL_SOUND.LAND_VOLUME[i] ?? 1,
+          rate: REEL_SOUND.LAND_RATE[i] ?? 1,
+        });
+      },
       onReelStop: (i) => {
         if (i !== match.last) return;
         sceneState.shakeScreen(match.group.length);
@@ -347,7 +396,10 @@ function chooseDice(action) {
 
 function showDiceResult(payload) {
   if (payload.award) {
-    // Выигрыш без плашки: стол и шапка уже показывают исход.
+    // Выигрыш без плашки: стол и шапка уже показывают исход. Сантиметры — исключение:
+    // слово называет их в тот же кадр, где из-под кости идут билеты, иначе бумажки
+    // читаются как ещё одна монетная горсть, а не как +см на плашке.
+    if (payload.length) showBanner(`+${payload.length}см`, 'info', DICE_LENGTH_BANNER_MS);
     ui()?.showFlash(TICKER_WIN_TEXT);
     if (!DEBUG_MODE && window.Telegram?.WebApp) window.Telegram.WebApp.HapticFeedback?.notificationOccurred?.('success');
     return;
@@ -357,7 +409,7 @@ function showDiceResult(payload) {
 }
 
 async function requestDice(action) {
-  if (DEBUG_MODE) return localDice(action, G.money, G.diceMode);
+  if (DEBUG_MODE) return localDice(action, G.money, G.length, G.diceMode);
 
   const body = { action, mode: G.diceMode };
   const chatId = chatIdFromStart();
@@ -408,13 +460,18 @@ async function throwDice() {
       showBanner('Не хватает монет на ставку', 'error');
       return;
     }
-    // Снимок до applyUser, как в слоте: числа тронутся с разлётом горсти.
-    accrualBase = counterSnapshot();
+    // Снимок до applyUser, как в слоте: награда тронется с разлётом горсти, а ставка —
+    // с кадром запуска, потому что за бросок игрок платит до того, как увидит грани.
+    const before = counterSnapshot();
+    const staked = BET_DEDUCT.ENABLED ? (payload.bet || 0) : 0;
+    accrualBase = { ...before, money: before.money - staked };
     applyUser(payload.user);
     applyDiceState(payload.dice_state);
     // Переворот невыбранного не ждут: он короче броска и заканчивается под него.
     dm.setHint(false);
     if (DICE_CARDS.ENABLED) sceneState.cards?.flipUnselected();
+    // Списывание в тот же кадр, где кости срываются со стола: вниз цифра идёт без вспышки.
+    if (staked) accrueCounter('balance', before.money, before.money - staked, BET_DEDUCT.RUN_MS, false);
     await dm.toss(payload.dice);
     // Подъезд камеры не блокирует подпись: баннер нужен сразу, грань — когда доедет.
     const topCam = sceneState.presentDiceResult();
@@ -422,7 +479,7 @@ async function throwDice() {
     showDiceResult(payload);
     // Порядок фиксирован: сначала баннер с суммой, затем разлёт монет.
     await topCam;
-    await sceneState.showDiceWin(payload.award);
+    await sceneState.showDiceWin(payload.award, payload.length);
     accrueFromBase();
     if (DICE_CARDS.ENABLED) await redealCards();
   } catch (error) {
@@ -486,7 +543,9 @@ function syncBJ({ deal = false, instant = false } = {}) {
   let settled = Promise.resolve();
   if (bm) {
     bm.setSelectedChip(G.bjChip);
-    bm.setPhase(bjPhase());
+    // instant доходит до ставки: после перезагрузки горстка встаёт на стол без поезда,
+    // потому что раунд игрок уже видел и пересказывать его нечем.
+    bm.setPhase(bjPhase(), { instant });
     settled = bm.sync(bjTableView(G.bjHand) || { player: [], dealer: [], hidden: false }, { deal, instant });
   }
   syncBJTotals();
@@ -503,7 +562,13 @@ function chooseBJChip(i) {
   const prev = G.bjChip;
   G.bjChip = i;
   syncBJ();
-  if (BET_SOUND.ENABLED) playSound(i > prev ? BET_SOUND.UP : BET_SOUND.DOWN);
+  const chip = BJ_CHIP_SOUND;
+  const own = chip.ENABLED ? playSound(chip.SOUND) : null;
+  // Клик ставок ложится поверх новой записи только когда её сняли (REPLACE_BET_SOUND)
+  // или она не заиграла: playSound отдаёт null при глушённом звуке страницы.
+  if (BET_SOUND.ENABLED && (!own || !chip.REPLACE_BET_SOUND)) {
+    playSound(i > prev ? BET_SOUND.UP : BET_SOUND.DOWN);
+  }
   if (!DEBUG_MODE && window.Telegram?.WebApp) window.Telegram.WebApp.HapticFeedback?.selectionChanged?.();
 }
 
@@ -556,6 +621,29 @@ async function bjFinish(payload) {
   syncBJ();
 }
 
+// Судьба ставки решается по легшей раздаче: горстка взрывается, когда карты лязгнули,
+// а не над летящей рубашкой, — взрыв раньше руки читался бы наградой за то, чего ещё
+// не видно. Ничья деньги не меняет по смыслу (ставка возвращается), поэтому фишки
+// едут домой, а не в монеты.
+// Запрет возврата ставится кадром, где исход уже известен: пауза баннера и смена фазы
+// на 'idle' иначе уводили бы горстку в стойку раньше взрыва или провала.
+async function bjSettleBet(payload, settled) {
+  const bm = sceneState.bj;
+  if (!bm || !bm.holdBet()) return null;
+  try {
+    await settled;
+    // Ничья снимает запрет сама: её поезд домой идёт тем же returnBet, что запрет и блокирует.
+    if (payload.result === 'push') {
+      bm.freeBet();
+      return await sceneState.returnBJBet?.();
+    }
+    if (payload.award > 0) return await sceneState.showBJWin?.(payload.award);
+    return await sceneState.loseBJBet?.();
+  } finally {
+    bm.freeBet();
+  }
+}
+
 async function bjMove(kind) {
   if (G.busy || sceneState.mode !== 'bj') return;
   // Добор и пас живут только внутри открытой руки: без неё кнопка раздаёт заново.
@@ -579,8 +667,12 @@ async function bjMove(kind) {
     G.bjHand = bjTableView(payload);
     const settled = syncBJ({ deal: kind === 'deal' });
     if (payload.phase === 'done') {
+      // Ставка уходит в монеты, в провал или домой, не дожидаясь баннера: поток живёт
+      // своим темпом, а пауза итога держит стол, а не блокирует горсть.
+      const outcome = bjSettleBet(payload, settled);
       await bjFinish(payload);
       sceneState.leaveBJCards?.();
+      await outcome;
     } else {
       // Камера подъезжает к легшим картам и держится на них до конца ходки: в полёте
       // габарит считался бы по карте, ещё не сошедшей с колоды, а после добора рука
@@ -688,7 +780,7 @@ function stepMode(delta) {
 }
 
 async function switchMode(mode) {  if (G.busy || sceneState.mode === mode) return;
-  for (const seg of document.querySelectorAll('#mode-switch .seg')) {
+  for (const seg of document.querySelectorAll('#tab-bar .seg')) {
     seg.classList.toggle('active', seg.dataset.mode === mode);
   }
   document.body.classList.toggle('mode-dice', mode === 'dice');
@@ -709,11 +801,14 @@ async function switchMode(mode) {  if (G.busy || sceneState.mode === mode) retur
     // которого сюда и вернулись.
     if (bjPhase() === 'player') sceneState.goToBJCards?.();
   }
+  // Обучение стола зовётся в самом конце: к этому моменту камера доехала в позу
+  // стола, а карты костей розданы — якоря дырки измеряются уже по видимому кадру.
+  maybeRunTutorial(mode);
 }
 
 function bindDice() {
   if (!DICE_ENABLED) {
-    el('mode-switch')?.remove();
+    el('tab-bar')?.remove();
     el('dice-bar')?.remove();
     document.body.classList.add('no-dice');
     return;
@@ -733,7 +828,7 @@ function bindDice() {
     }));
     el('dice-throw').addEventListener('click', () => throwDice());
   }
-  for (const seg of document.querySelectorAll('#mode-switch .seg')) {
+  for (const seg of document.querySelectorAll('#tab-bar .seg')) {
     seg.addEventListener('click', () => switchMode(seg.dataset.mode));
   }
 }
@@ -743,6 +838,33 @@ function bindBJ() {
   const bar = el('bj-bar');
   if (!BJ_ENABLED || !BJ_BAR.ENABLED) { bar?.remove(); return; }
   el('bj-action')?.addEventListener('click', () => bjMove(bjPhase() === 'player' ? 'stand' : 'deal'));
+}
+
+function paintSoundToggle(btn) {
+  const muted = isMuted();
+  btn.classList.toggle('muted', muted);
+  btn.setAttribute('aria-pressed', String(muted));
+  btn.setAttribute('aria-label', muted ? SOUND_UI.LABEL_OFF : SOUND_UI.LABEL_ON);
+}
+
+// Заглушение — не остановка: голоса и трек продолжают считаться, молчит только шина.
+// Зато снятие кнопки возвращает музыку на том же месте, а не с начала трека.
+function bindSound() {
+  const btn = el('sound-toggle');
+  const silent = !SOUND_ENABLED || !SOUND_UI.ENABLED
+    || !(window.AudioContext || window.webkitAudioContext);
+  if (!btn) return;
+  if (silent) { btn.remove(); return; }
+  // Пластина встаёт первой в ряду шапки: звук относится ко всему залу, а не к одному
+  // столу, и левый край — то же место, что у глобальных контролей в остальном HUD.
+  // Своим .seg она не помечена: переключатель ищет сегменты по этому классу и на
+  // чужой плашке сбросил бы класс режима с тела страницы.
+  el('hud')?.prepend(btn);
+  paintSoundToggle(btn);
+  btn.addEventListener('click', () => {
+    if (!setMuted(!isMuted())) startMusic();
+    paintSoundToggle(btn);
+  });
 }
 
 export async function loadState() {
@@ -781,5 +903,6 @@ export function bindGame() {
   });
   bindDice();
   bindBJ();
+  bindSound();
   renderCounters();
 }

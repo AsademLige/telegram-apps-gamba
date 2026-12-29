@@ -76,6 +76,7 @@ export async function createChipsDecor({ cfg, renderer, modelUrl, dracoPath }) {
   group.rotation.y = THREE.MathUtils.degToRad(cfg.YAW_DEG || 0);
 
   const anisotropy = renderer?.capabilities?.getMaxAnisotropy?.() || 1;
+  const shade = cfg.SHADE && cfg.SHADE.ENABLED ? cfg.SHADE.FACTOR : 1;
   const materials = [];
   pile.traverse((o) => {
     if (!o.isMesh) return;
@@ -87,6 +88,12 @@ export async function createChipsDecor({ cfg, renderer, modelUrl, dracoPath }) {
         m.emissive = new THREE.Color(cfg.GLOW_COLOR);
         m.emissiveMap = m.map;
         m.emissiveIntensity = cfg.GLOW;
+      }
+      // Горсток в глубине кадра обязан быть темнее стола: снимаем и краску, и свечение одним
+      // множителем, иначе эмиссия осталась бы вспышкой на затемнённой пластмассе.
+      if (shade < 1) {
+        if (m.color) m.color.multiplyScalar(shade);
+        m.emissiveIntensity = (m.emissiveIntensity || 0) * shade;
       }
     }
   });

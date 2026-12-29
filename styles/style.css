@@ -204,31 +204,78 @@ body {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  /* Перенос — страховка широких чисел: глушитель и столбик счёта занимают на 390px
+     около 320, но плашки растут вместе с цифрой (min-width, а не width), и счёт из
+     шести знаков уже вытолкнул бы её за правый край. Без переноса флекс сжимает
+     содержимое до минимума, а минимума у плашек нет, поэтому счёт просто обрёзался
+     бы до цифр. */
+  flex-wrap: wrap;
   gap: 10px;
   padding: 0 12px;
   pointer-events: none;
 }
 
 /* Плашки счёта — та же пластинка, что шапка охоты: тёмная подложка, тонкая
-   рамка цветом линии, жёсткая тень в одну сторону и валюта в ::before, чтобы
-   текст оставался одной цифрой (в каждую втягиваются свои призы). */
+   рамка цветом линии, жёсткая тень в одну сторону. Валюта стоит СЛЕВА ОТ плашки,
+   а не в ней: сетка в две колонки держит правый край столбика на месте, а
+   иконке даёт размер, какой emoji в ::before не дал бы (глиф не поднимается
+   выше кегля цифры и сливался с нею). */
 #counters {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-content: end;
+  column-gap: 9px;
+  row-gap: 6px;
+  /* Держит счёт у правого края и в переносе: на второй строке space-between уже не
+     работает — там единственный элемент. */
+  margin-left: auto;
   /* Столбиком, а не в ряд: три плашки с трёхзначными числами занимают ~270px,
      а справа от переключателя сцен на телефоне 390px остаётся ~200px. В ряд они
      переехали бы через весь автомат, столбик же уходит в свободную полосу над
      его верхом. */
 }
 
+.counter-icon {
+  /* Правый край иконок — одна линия: к ней же тянутся и плашки. */
+  justify-self: end;
+  width: 26px;
+  height: 26px;
+}
+
+/* Гало и блик общие, а тело — цвет своей валюты. Монеты идут своим золотом:
+   --hud-gold это пергамент (он же цвет цифры), у металла тон на два шага
+   насыщеннее, иначе стопка читается как ещё одна бежевая плашка. */
+.counter-icon .ico-ink {
+  fill: var(--hud-shadow);
+}
+
+.counter-icon .ico-lit {
+  fill: var(--hud-cream);
+}
+
+.ico-coins .ico-body {
+  fill: #d9a233;
+}
+
+/* Блик по верхнему краю — то, что делает плоский круг монетой. */
+.ico-coins .ico-lit {
+  fill: #f7d981;
+}
+
+.ico-ruler .ico-body {
+  fill: var(--hud-sage);
+}
+
+.ico-bolt .ico-body {
+  fill: var(--hud-tan);
+}
+
 .counter {
   --counter-step: 16px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 7px;
+  justify-content: center;
   box-sizing: border-box;
   background: var(--hud-panel);
   border: 2px solid var(--hud-line);
@@ -242,37 +289,24 @@ body {
 /* Ширина плашек — пропорция, а не содержимое: деньги главный счёт, он и самый
    широкий чип, длина уже, энергия совсем узкая. Все три кратны одной мере, поэтому
    ряд читается как три уровня важности, а не как три случайных обрывка.
-   min-width, а не width: числу из пяти знаков плашка уступает, а не режет его. */
+   min-width, а не width: числу из пяти знаков плашка уступает, а не режет его.
+   Знак валюты уехал за плашку, поэтому сами плашки стали на шаг уже — столбик
+   с иконками влезает в полосу шапки рядом с глушителем. */
 #balance {
   color: var(--hud-gold);
-  min-width: calc(var(--counter-step) * 7);
-}
-
-#balance::before {
-  content: '💰';
-  font-size: 10px;
+  min-width: calc(var(--counter-step) * 6);
 }
 
 /* Длина — она же в строках выигрыша как «см»; линейка тот же знак, что в
    достижении роста в боте. */
 #length {
   color: var(--hud-sage);
-  min-width: calc(var(--counter-step) * 6);
-}
-
-#length::before {
-  content: '📏';
-  font-size: 10px;
+  min-width: calc(var(--counter-step) * 5);
 }
 
 #energy {
   color: var(--hud-tan);
-  min-width: calc(var(--counter-step) * 5);
-}
-
-#energy::before {
-  content: '⚡';
-  font-size: 10px;
+  min-width: calc(var(--counter-step) * 4);
 }
 
 /* Начисление идёт вместе с втягиванием призов, а не после него: цифра растёт всё
@@ -296,60 +330,126 @@ body {
   100% { transform: scale(1); }
 }
 
-/* Переключатель сцен: единственный интерактивный элемент в шапке, поэтому
-   pointer-events возвращён только ему — остальная полоса HUD остаётся
-   прозрачной для тапов по автомату. */
-#mode-switch {
+/* Нижнее меню сцен. Ряд переехал из шапки вниз: столы выбираются часто, и
+   указатель, который тянется к верхнему краю, закрывал бы и счёт, и сцену.
+   Плашка та же, что в шапке: тёмный фон, рамка цветом линии, жёсткая тень в
+   одну сторону, никаких скруглений. Полоса шириной ровно под три вкладки, а не
+   на весь экран, — на узком телефоне ей некуда растекаться, а на широком
+   плавающий блок читается лучше растянутого. */
+#tab-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 13;
   display: flex;
-  gap: 6px;
-  pointer-events: auto;
-}
-
-#mode-switch .seg {
-  font: inherit;
-  font-size: 8px;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  padding: 10px 9px;
-  color: var(--hud-sage);
+  gap: 4px;
+  padding: 6px;
   background: var(--hud-panel);
   border: 2px solid var(--hud-line);
-  box-shadow: 3px 3px 0 var(--hud-shadow);
+  box-shadow: 4px 4px 0 var(--hud-shadow);
+}
+
+/* Вкладка: знак сверху, имя стола под ним — пластинка накрывает их вместе, иначе
+   активный стол отличался бы только квадратом, а три тёмных силуэта с первого
+   взгляда не различаются. Неактивная пластинка прозрачна, поэтому ряд читается
+   одной полосой, а не тремя кнопками внутри полосы. */
+#tab-bar .seg {
+  font: inherit;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 68px;
+  height: 52px;
+  padding: 4px 2px;
+  background: transparent;
+  border: 2px solid transparent;
   cursor: pointer;
-  transition: background-color .12s steps(2, end), color .12s steps(2, end),
-    border-color .12s steps(2, end), transform .08s steps(2, end),
+  transition: background-color .12s steps(2, end), border-color .12s steps(2, end),
+    color .12s steps(2, end), transform .08s steps(2, end),
     box-shadow .08s steps(2, end);
 }
 
-#mode-switch .seg.active {
-  color: var(--hud-deep);
-  background: var(--hud-good);
-  border-color: var(--hud-cream);
+/* Подпись держится по ширине вкладки: «BlackJack» девять знаков, и пресс-старт на
+   семёрке занимает ровно 63 px — больше нельзя, иначе слово полезет за пластину.
+   Кегль меньше шаговых восьми: здесь он подпись, а не чтение. */
+.tab-label {
+  font-size: 7px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--hud-sage);
 }
 
-#mode-switch .seg:active {
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0 var(--hud-shadow);
+.tab-icon {
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+
+/* Неактивный стол: тело — цвет длины, блик кремом, проработка (очки на кости,
+   разделители барабанов, масть) тоном самой полосы. */
+.tab-icon .ico-ink {
+  fill: var(--hud-shadow);
+}
+
+.tab-icon .ico-body {
+  fill: var(--hud-sage);
+}
+
+.tab-icon .ico-lit {
+  fill: var(--hud-cream);
+}
+
+.tab-icon .ico-hole {
+  fill: var(--hud-panel);
+}
+
+/* Активный стол: под знаком светлая плашка, знак темнеет до цвета глубины, а
+   проработка (очки на кости, разделители барабанов, масть) просветляется до тона
+   плашки — остаётся читаемой на светлом квадрате. Блик кремом: у автомата им
+   нарисовано табло, тёмный блик на тёмном корпусе собрал бы знак в пятно. */
+#tab-bar .seg.active {
   background: var(--hud-tan);
+  border-color: var(--hud-cream);
+  box-shadow: 2px 2px 0 var(--hud-shadow);
+}
+
+#tab-bar .seg.active .ico-body {
+  fill: var(--hud-deep);
+}
+
+#tab-bar .seg.active .ico-hole {
+  fill: var(--hud-tan);
+}
+
+#tab-bar .seg.active .tab-label {
   color: var(--hud-deep);
 }
 
-/* Без второй сцены переключать нечего — шапка снова центрирует плашки счёта. */
-body.no-dice #hud {
-  justify-content: center;
+#tab-bar .seg:active {
+  transform: translate(2px, 2px);
+  background: var(--hud-tan);
+  border-color: var(--hud-cream);
 }
 
 /* Баннер результата */
 
-/* Кнопочной панели внизу больше нет: ставки и спин живут на деке автомата.
-   Баннер опускаем к самой кромке — кнопки дека (нижний край ~740 из 844) он
-   не задевает, а pointer-events: none снимает и вопрос о перехвате тапов.
+/* Кнопочной панели для ставок и спина внизу нет: они живут на деке автомата, и
+   ниже его кнопок (нижний край ~740 из 844) баннер не лезет. Место у самой
+   кромки заняло нижнее меню сцен, поэтому баннер стоит над ним, а не под ним:
+   строка результата не должна закрывать переключатель. pointer-events снят —
+   тап, пришедшийся на баннер, уходит в сцену.
+   90vw: шире строке результата всё равно некуда — потолок в 420 px держит
+   капсу на планшете, а на телефоне до краёх остаётся по 5 vw.
    Начинка та же пластинка, что счёт и кнопки: плоский фон, рамка цветом
    линии, жёсткая тень, никаких скруглений и размытия. */
 #result-banner {
   position: fixed;
   left: 50%;
-  bottom: calc(26px + env(safe-area-inset-bottom));
+  bottom: calc(90px + env(safe-area-inset-bottom));
   transform: translate(-50%, 12px);
   z-index: 12;
   max-width: min(420px, 90vw);
@@ -382,21 +482,24 @@ body.no-dice #hud {
 #result-banner.lose-red { border-color: var(--hud-danger); color: var(--hud-danger); }
 #result-banner.error { border-color: var(--hud-danger); color: var(--hud-danger); }
 
-/* Баннер кости и «21» поднимаются над панелью внизу: там он иначе лёг бы поверх
-   кнопок и перехватывал тапы в момент, когда игрок хочет бросить ещё или добрать. */
-body.mode-dice #result-banner,
+/* Баннер «21» поднимается над панелью внизу: иначе он лёг бы поверх кнопки и
+   перехватил тап в тот момент, когда игрок хочет добрать. Кости не поднимаются:
+   их панель удалена из разметки — ставка лежит на картах стола, и поднятый баннер
+   сел бы ровно поперёк них. Вернётся панель — вернется и второй селектор. */
 body.mode-bj #result-banner {
-  bottom: calc(128px + env(safe-area-inset-bottom));
+  bottom: calc(178px + env(safe-area-inset-bottom));
 }
 
 /* Панель костей */
 
-/* Панель «21» — та же пластинка: у стола своя кнопка внизу, а не отдельный макет. */
+/* Панель «21» — та же пластинка: у стола своя кнопка внизу, а не отдельный макет.
+   Отступ снизу держит её над нижним меню (12 + 68 самой полосы + зазор), чтобы
+   кнопка и переключатель не легли друг на друга. */
 #dice-bar,
 #bj-bar {
   position: fixed;
   left: 50%;
-  bottom: calc(18px + env(safe-area-inset-bottom));
+  bottom: calc(90px + env(safe-area-inset-bottom));
   transform: translate(-50%, 14px);
   z-index: 12;
   display: flex;
@@ -502,4 +605,195 @@ body.mode-bj #bj-bar {
 
 #bj-totals .over {
   color: var(--hud-danger);
+}
+
+/* Глушитель звука: кнопка живёт в разметке, состояние — в src/sound.js (общая шина),
+   переключается bindSound в src/game.js. Та же пластинка, что счёт: тёмная подложка,
+   рамка цветом линии, жёсткая тень в одну сторону, никаких скруглений.
+   Знак красится currentColor, поэтому палитра HUD у него одна на все состояния.
+   Ряд столов интерактивен не весь: вся полоса HUD прозрачна для тапов по автомату,
+   поэтому право на клик пластинка берёт себе сама.
+   Квадрат 32×32, а не пластина под ширину знака: переключатель сцен уехал вниз,
+   в шапке остались только глушитель слева и счёт справа, места ряда больше не
+   диктует пропорцию — а квадратный знак читается как кнопка, в отличие от
+   обтянутого по горизонтали. flex: none держит этот квадрат: флекс ряда сжимает
+   детей до минимума, и на узком экране пластина сплющилась бы в прямоугольник. */
+#sound-toggle {
+  pointer-events: auto;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--hud-tan);
+  background: var(--hud-panel);
+  border: 2px solid var(--hud-line);
+  box-shadow: 3px 3px 0 var(--hud-shadow);
+  cursor: pointer;
+  transition: background-color .12s steps(2, end), color .12s steps(2, end),
+    border-color .12s steps(2, end), transform .08s steps(2, end),
+    box-shadow .08s steps(2, end);
+}
+
+/* Знак в кегле ряда: viewBox 22×20 остаётся своими пропорциями (preserveAspectRatio
+   дописывает поля), поэтому квадратная пластина не вытягивает динамик. */
+#sound-toggle svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+#sound-toggle .horn {
+  fill: currentColor;
+}
+
+/* Волны и крест — штрих одной толщины: на 2 px при таком кегле лесенка читается
+   как пиксельный знак, а не как рваная кривая. */
+#sound-toggle .wave,
+#sound-toggle .cross {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+#sound-toggle .cross {
+  display: none;
+}
+
+/* Звук снят: пластинка гаснет до цвета неактивного сегмента, волны становятся крестом.
+   Цвет ошибки не берётся — выключенный звук не поломка, и красная рамка рядом с
+   проигрышем смешала бы «ты заглушил» с «ты проиграл». */
+#sound-toggle.muted {
+  color: var(--hud-sage);
+  background: var(--hud-card);
+}
+
+#sound-toggle.muted .wave {
+  display: none;
+}
+
+#sound-toggle.muted .cross {
+  display: inline;
+}
+
+#sound-toggle:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--hud-shadow);
+  background: var(--hud-tan);
+  color: var(--hud-deep);
+}
+
+/* Обучение (src/onboarding.js).
+   Все числа — в TUTORIAL, отсюда только посадка слоёв: --tut-* приходят style-атрибутом
+   при сборке слоя, и дублировать их здесь значило бы держать две правки на каждый подбор.
+
+   z-index 14: над шапкой (10) и панелями ставок (12), чтобы подсвечиваемая кнопка
+   осталась под дыркой на своём месте, и под экраном загрузки (40) — тот важнее.
+
+   Дырка — тень прозрачной пластинки: 9999px гасят всё вокруг, а перерисовывается
+   только контур прямоугольника. pointer-events снят с самой пластинки, чтобы тап
+   внутри подсвеченной области уходил в #tutorial и читался «дальше», а не провалом. */
+#tutorial {
+  position: fixed;
+  inset: 0;
+  z-index: 14;
+}
+
+#tutorial.hidden {
+  display: none;
+}
+
+#tutorial-hole {
+  position: fixed;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: var(--tut-ring-w) solid var(--tut-ring);
+  box-shadow: 0 0 0 9999px var(--tut-dim);
+  transition: left var(--tut-move) steps(2, end), top var(--tut-move) steps(2, end),
+    width var(--tut-move) steps(2, end), height var(--tut-move) steps(2, end);
+}
+
+/* Та же пластинка, что баннер результата: плоский фон, рамка цветом линии,
+   жёсткая тень, никаких скруглений и размытия. */
+#tutorial-card {
+  position: fixed;
+  box-sizing: border-box;
+  width: min(var(--tut-card-w), 92vw);
+  padding: 12px 14px;
+  background: var(--hud-card);
+  border: 2px solid var(--hud-line);
+  color: var(--hud-cream);
+  box-shadow: 4px 4px 0 var(--hud-shadow);
+}
+
+/* Заголовок набран кеглем главной кнопки: пластинка стоит поверх стола и должна
+   читаться как действие, а как подпись. Пресс-старт на 12px уже предел ширины. */
+.tut-title {
+  font-size: 12px;
+  line-height: 1.7;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--hud-tan);
+}
+
+.tut-body {
+  margin-top: 8px;
+  font-size: 9px;
+  line-height: 1.9;
+  letter-spacing: 1px;
+}
+
+.tut-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Точки шага: квадратик в четверть кегля, текущий — цветом линии гашения, чтобы
+   ряд читался и без цвета (пластинка и так единственная светлая в кадре). */
+.tut-dots {
+  display: flex;
+  gap: 4px;
+  margin-right: auto;
+}
+
+.tut-dot {
+  width: 5px;
+  height: 5px;
+  background: var(--hud-line);
+}
+
+.tut-dot.on {
+  background: var(--hud-cream);
+}
+
+.tut-btn {
+  font: inherit;
+  font-size: 9px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 11px 12px;
+  color: var(--hud-deep);
+  background: var(--hud-tan);
+  border: 2px solid var(--hud-cream);
+  box-shadow: 3px 3px 0 var(--hud-shadow);
+  cursor: pointer;
+  transition: transform .08s steps(2, end), box-shadow .08s steps(2, end);
+}
+
+.tut-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--hud-shadow);
+}
+
+/* «Пропустить» — та же плашка, только гасная: выход из тура не действие,
+   и тянуть на него светлую кнопку значило бы перетягивать взгляд с подсказки. */
+.tut-btn.ghost {
+  color: var(--hud-sage);
+  background: var(--hud-panel);
+  border-color: var(--hud-line);
 }

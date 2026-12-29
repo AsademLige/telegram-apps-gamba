@@ -14,10 +14,23 @@ function seeded(seed) {
   };
 }
 
+// Угол лежит в тёмной части стола вне пятна лампы, и без своей тонировки он ярче ткани под
+// собой. Снимаем одним множителем и краску, и свечение: эмиссия, оставленная нетронутой,
+// горела бы вспышкой на уже тёмном металле. Тот же приём, что у горсток костей.
+// По Set, а не по списку: шесть монет горки запекаются из одного материала, и проход по
+// массиву ударил бы множителем по одной краске шесть раз (0.4^6 — слиток вместо монеты).
+function shadeMaterials(mats, factor) {
+  if (!(factor > 0) || factor >= 1) return;
+  for (const m of new Set(mats)) {
+    if (m.color) m.color.multiplyScalar(factor);
+    m.emissiveIntensity = (m.emissiveIntensity || 0) * factor;
+  }
+}
+
 // Револьвер лежит профилем вверх: модель стоит на рукояти (X — вдоль ствола, Y — вверх
 // профиля, Z — толщина), поэтому укладывание задаётся поворотом, а нормировка идёт по
 // длиннейшей грани — так SPAN читается длиной оружия, а не диагональю вместе с рукоятью.
-function buildRevolver(cfg, scene, anisotropy) {
+function buildRevolver(cfg, scene, anisotropy, shade) {
   const node = scene.getObjectByName(cfg.NODE);
   if (!node) throw new Error(`${cfg.URL}: не найден узел ${cfg.NODE}`);
   scene.updateWorldMatrix(true, true);
@@ -57,6 +70,7 @@ function buildRevolver(cfg, scene, anisotropy) {
       }
     }
   });
+  shadeMaterials(mats, shade);
 
   root.position.set(cfg.POS[0], 0, cfg.POS[1]);
   root.rotation.y = deg(cfg.YAW_DEG || 0);
@@ -65,15 +79,22 @@ function buildRevolver(cfg, scene, anisotropy) {
 
 // Рубашки под оружием — те же карты, что колода: свой масштаб или своя рубашка читаются
 // как чужой предмет на столе, а не как сданные в закрытую.
-function buildCards(cfg, card, parent) {
+function buildCards(cfg, card, parent, shade) {
   const made = [];
+  // Под тонировку снимается клон, а не сам backMat: рубашку носит и колода, и живые карты, и
+  // множитель, записанный в общий материал, затемнил бы раздачу вместе с декором.
+  let mat = card.backMat;
+  if (mat && shade < 1) {
+    mat = mat.clone();
+    shadeMaterials([mat], shade);
+  }
   for (let i = 0; i < cfg.COUNT; i += 1) {
     const root = card.proto.clone(true);
     root.position.sub(card.center);
     const decal = root.getObjectByName(card.nodes.TEXT);
     if (decal) decal.visible = false;
     const back = root.getObjectByName(card.nodes.BACK);
-    if (back && card.backMat) back.material = card.backMat;
+    if (back && mat) back.material = mat;
     const holder = card.wrap(root);
     holder.rotation.x = Math.PI;
     holder.rotation.y = deg(cfg.YAW_DEG[i % cfg.YAW_DEG.length]);
@@ -87,12 +108,12 @@ function buildCards(cfg, card, parent) {
     parent.add(holder);
     made.push(holder);
   }
-  return made;
+  return { holders: made, mat };
 }
 
 // Монеты кладутся кольцами: один круг читается россыпью, а горка — это второй ряд
 // поверх первого, поэтому слои заданы списком, а не случайным разбросом.
-function buildCoins(cfg, scene, variantNodes, anisotropy) {
+function buildCoins(cfg, scene, variantNodes, anisotropy, shade) {
   const baked = bakeVariants({
     source: scene,
     variants: variantNodes,
@@ -119,6 +140,7 @@ function buildCoins(cfg, scene, variantNodes, anisotropy) {
     }
     if (u.material && u.material.map) u.material.map.anisotropy = anisotropy;
   }
+  shadeMaterials(baked.map((u) => u.material).filter(Boolean), shade);
 
   let i = 0;
   for (let layer = 0; layer < cfg.LAYERS.length; layer += 1) {
@@ -157,14 +179,15 @@ export function buildBJProps({ cfg, card, revolverScene, coinsScene, anisotropy 
   group.position.set(cfg.POS[0], 0, cfg.POS[1]);
   group.rotation.y = deg(cfg.YAW_DEG || 0);
   const shadows = [];
+  const shade = cfg.SHADE && cfg.SHADE.ENABLED ? cfg.SHADE.FACTOR : 1;
   let rev = null;
   let heap = null;
-  const cards = [];
+  let decor = null;
 
-  if (cfg.CARDS.ENABLED) cards.push(...buildCards(cfg.CARDS, card, group));
+  if (cfg.CARDS.ENABLED) decor = buildCards(cfg.CARDS, card, group, shade);
 
   if (cfg.REVOLVER.ENABLED && revolverScene) {
-    rev = buildRevolver(cfg.REVOLVER, revolverScene, anisotropy);
+    rev = buildRevolver(cfg.REVOLVER, revolverScene, anisotropy, shade);
     group.add(rev.root);
     if (cfg.REVOLVER.SHADOW && cfg.REVOLVER.SHADOW.ENABLED) {
       // Высота пятна остаётся за SHADOW.Y: buildShadow прибавляет её сам, и переданная
@@ -188,13 +211,14 @@ export function buildBJProps({ cfg, card, revolverScene, coinsScene, anisotropy 
   if (cfg.COINS.ENABLED && coinsScene) {
     const nodes = (cfg.COINS.VARIANTS || [])
       .map((n) => coinsScene.getObjectByName(n)).filter(Boolean);
-    heap = buildCoins(cfg.COINS, coinsScene, nodes.length ? nodes : null, anisotropy);
+    heap = buildCoins(cfg.COINS, coinsScene, nodes.length ? nodes : null, anisotropy, shade);
     group.add(heap.group);
   }
 
   return {
     group,
     dispose() {
+      if (decor && decor.mat && decor.mat !== card.backMat) decor.mat.dispose();
       if (rev) {
         for (const m of rev.mats) {
           if (m.map) m.map.dispose();

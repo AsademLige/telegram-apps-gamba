@@ -42,7 +42,7 @@ export async function createCardsStage({ cfg, renderer, modelUrl, dracoPath, til
   const decalTexes = [];
   const decalMeshes = [];
 
-  function buildCard(i, tile, { lit = true, label = null, value = null, mode = null, sizeMul = 1, glow = 0 } = {}) {
+  function buildCard(i, tile, { lit = true, label = null, value = null, mode = null, sizeMul = 1, glow = 0, shade = 1 } = {}) {
     const root = proto.clone(true);
     // Холсты этой карты: при смене номинала снимаются с GPU только они, не общая плитка атласа.
     let labelTexes = [];
@@ -55,12 +55,19 @@ export async function createCardsStage({ cfg, renderer, modelUrl, dracoPath, til
       decal.visible = false;
       // Рубашка декора светит своим узором: вне пятна прожектора остались бы чёрные прямоугольники. Материал клонируется — рубашка колоды общая.
       const back = cfg.NODE_BACK ? root.getObjectByName(cfg.NODE_BACK) : null;
-      if (glow > 0 && back) {
+      if ((glow > 0 || shade < 1) && back) {
         const bm = back.material.clone();
         if (bm.map) bm.map.anisotropy = anisotropy;
         bm.emissive = new THREE.Color((cfg.DECOR && cfg.DECOR.GLOW_COLOR) || cfg.PULSE_COLOR);
         bm.emissiveMap = bm.map;
         bm.emissiveIntensity = glow;
+        // Карты декора лежат вдали, где ни пятна прожектора, ни колоды: их рубашка обязана
+        // уходить в тень вместе с горстком фишек. Снимается и краска, и свечение — иначе
+        // узор рубашки остался бы светлым прямоугольником на затемнённой бумаге.
+        if (shade < 1) {
+          if (bm.color) bm.color.multiplyScalar(shade);
+          bm.emissiveIntensity *= shade;
+        }
         back.material = bm;
         backMats.push(bm);
       }
@@ -189,8 +196,9 @@ export async function createCardsStage({ cfg, renderer, modelUrl, dracoPath, til
   // Декор у дальнего края: раздача, сбор и тап их не затрагивают — рубашка той же модели, что на столе.
   const decorCfg = cfg.DECOR;
   if (decorCfg && decorCfg.ENABLED) {
+    const decorShade = decorCfg.SHADE && decorCfg.SHADE.ENABLED ? decorCfg.SHADE.FACTOR : 1;
     decorCfg.POS.forEach((p, i) => {
-      const piece = buildCard(-1, 0, { lit: false, sizeMul: decorCfg.SIZE, glow: decorCfg.GLOW });
+      const piece = buildCard(-1, 0, { lit: false, sizeMul: decorCfg.SIZE, glow: decorCfg.GLOW, shade: decorShade });
       piece.name = `DecorCard_${i}`;
       piece.rotation.x = Math.PI;
       piece.rotation.y = THREE.MathUtils.degToRad(decorCfg.YAW_DEG[i]);
@@ -325,14 +333,19 @@ export async function createCardsStage({ cfg, renderer, modelUrl, dracoPath, til
     return waitSettled((cfg.DEAL_TIME_S + cfg.DEAL_STAGGER_S * n + 1) * 1000);
   }
 
-  // Выбор: выбранная выезжает, прежняя возвращается в строй. Мгновенно по цели, плавно по движению — иначе колода «дёргается».
+  // Пустая строка кью — движение без звука: этим выключается DICE_CARDS.PICK_SOUND.
+  const pickCue = !cfg.PICK_SOUND || cfg.PICK_SOUND.ENABLED === false ? '' : (cfg.PICK_SOUND.CUE || 'flip');
+
+  // Выбор: выбранная выезжает, прежняя возвращается в строй. Мгновенно по цели, плавно по
+  // движению — иначе колода «дёргается». Оба движения звучат тем же переворотом, что и
+  // выбор режима: без кью карта уезжала бы молча, и выбор читался бы только по свету.
   function select(i) {
     if (i === picked || i < 0 || i >= cards.length) return Promise.resolve();
     const prev = picked;
     picked = i;
     hint = false;
-    if (prev >= 0 && cards[prev]) moveTo(cards[prev], slotPose(prev, false), cfg.FLIP_TIME_S, { ease: easeInOut });
-    moveTo(cards[i], slotPose(i, true), cfg.FLIP_TIME_S, { arc: 0.008, ease: easeOut });
+    if (prev >= 0 && cards[prev]) moveTo(cards[prev], slotPose(prev, false), cfg.FLIP_TIME_S, { ease: easeInOut, cue: pickCue });
+    moveTo(cards[i], slotPose(i, true), cfg.FLIP_TIME_S, { arc: 0.008, ease: easeOut, cue: pickCue });
     return waitSettled(1500);
   }
 

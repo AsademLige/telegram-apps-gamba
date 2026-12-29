@@ -18,6 +18,9 @@ export const TUNE = {
   REEL_INERTIA_ENABLED: true,
   REEL_OVERSHOOT_DEG: 10,      // перелёт за точку остановки, град (шаг кольца 45°)
   REEL_SETTLE_TIME: 0.24,      // возврат назад, с
+  // На столько раньше кадра, где барабан встал, снимается сигнал остановки: вершина щелчка
+  // стоит не в нуле банки, а внутри неё. Ноль — удар с опозданием на пару кадров.
+  REEL_LAND_LEAD_S: 0.05,
   // Проворот в ответ на тап по корпусу; итог сервера не меняет.
   TAUNT: { ENABLED: true, TURNS: [1, 2], TIME_S: 0.8, JITTER_S: 0.5, STAGGER_S: 0.09 },
   // Резка треугольников давала рваный край — способ отключён, низ глушит FOCUS_DIM.
@@ -205,6 +208,9 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
   let leverDeg = 0;
   const anims = [];
   let busy = false;
+  // Хук кадра, где барабан встал: озвучка принадлежит игре, моторика — модели, поэтому момент
+  // только сообщается наружу. Живёт столько же, сколько спин, и снимается вместе с ним.
+  let onLand = null;
 
   const apply = () => {
     reels.forEach((r, i) => r.quaternion.copy(qX(angles[i]).multiply(baseQuats[i])));
@@ -230,6 +236,13 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
       if (a.t < 0) continue;
       const p = Math.min(1, a.t / a.dur);
       if (a.keys) a.set(sampleKeys(a.keys, a.t)); else a.set(a.from + (a.to - a.from) * a.ease(p));
+      // Останов считается по ходу стрелки, а не по концу анимации: с инерцией барабан
+      // проходит точку стоянки и ещё четверть секунды возвращается, и удар поздней
+      // версии звучал бы поверх уже лежащего символа.
+      if (a.land !== undefined && !a.sounded && a.t >= a.land) {
+        a.sounded = true;
+        if (onLand) onLand(a.idx);
+      }
       if (p >= 1) { anims.splice(i, 1); a.onDone && a.onDone(); }
     }
     apply();
@@ -296,16 +309,21 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
     for (let i = anims.length - 1; i >= 0; i--) if (anims[i].taunt) anims.splice(i, 1);
   };
 
-  function spin(slots, { duration = cfg.SPIN_DURATION, stagger = cfg.REEL_STOP_STAGGER, onReelStop = null, onLeverEnd = null, onLeverPull = null } = {}) {
+  function spin(slots, { duration = cfg.SPIN_DURATION, stagger = cfg.REEL_STOP_STAGGER, onReelStop = null, onReelLand = null, onSpinStart = null, onLeverEnd = null, onLeverPull = null } = {}) {
     if (busy) return Promise.reject(new Error('spin(): барабаны уже крутятся'));
     busy = true;
     dropTaunts();
     tauntRest = null;
+    onLand = onReelLand;
     const want = slots.map((v) => ((Math.round(v) % 8) + 8) % 8);
 
     const runReel = (i) => {
       const spec = reelAnimSpec(angles[i], want[i], i, duration);
-      const anim = { t: 0, reel: true, dur: spec.dur, keys: spec.keys, set: (d) => { angles[i] = d; } };
+      const anim = {
+        t: 0, reel: true, dur: spec.dur, keys: spec.keys, idx: i,
+        land: Math.max(0, duration - cfg.REEL_LAND_LEAD_S),
+        set: (d) => { angles[i] = d; },
+      };
       if (!spec.keys) { anim.from = angles[i]; anim.to = spec.to; anim.ease = cfg.SPIN_EASE; }
       const settle = () => { angles[i] = ((spec.to % 360) + 360) % 360; };
       return finished(anim, spec.dur * cfg.ANIM_DEADLINE_FACTOR, settle)
@@ -321,7 +339,12 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
       // Ручка отпущена — камера едет к окну, не дожидаясь трёх барабанов.
       if (onLeverEnd) onLeverEnd();
       await Promise.all(reels.map((_, i) =>
-        new Promise((res) => setTimeout(() => res(runReel(i)), i * stagger * 1000))));
+        new Promise((res) => setTimeout(() => {
+          // Первый барабан срывается с места — отсюда считается и окно гула, и конец рычага.
+          if (i === 0 && onSpinStart) onSpinStart();
+          res(runReel(i));
+        }, i * stagger * 1000))));
+      onLand = null;
       busy = false;
       return want;
     })();

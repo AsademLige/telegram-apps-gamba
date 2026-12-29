@@ -1,4 +1,4 @@
-import { SOUND_ENABLED, SOUND_MASTER, SOUND_MAX_VOICES, SOUNDS } from './config.js';
+import { SOUND_ENABLED, SOUND_MASTER, SOUND_MAX_VOICES, SOUNDS, SOUND_UI } from './config.js';
 
 // AudioContext создаётся по первому требованию и обязательно в жесте: WebView рождает его suspended и не отпускает до касания.
 
@@ -7,6 +7,71 @@ let dead = false;
 let kicked = false;
 const buffers = new Map();
 const voices = [];
+
+// Глушитель живёт здесь, а не в кнопке: музыка идёт тем же контекстом (см. tapMusic),
+// и один узел на выходе глушит оба слоя разом. Начальное состояние берётся из памяти
+// страницы — перезаход в мини-апп не должен возвращать звук назло игроку.
+let muted = readStoredMuted();
+
+function readStoredMuted() {
+  if (!SOUND_UI.PERSIST) return false;
+  try {
+    return window.localStorage.getItem(SOUND_UI.STORE_KEY) === '1';
+  } catch (error) {
+    // Приватный режим WebView: localStorage бросает и на чтение, и на запись.
+    console.warn('[gamba] состояние звука не памятьется', error);
+    return false;
+  }
+}
+
+function storeMuted(value) {
+  if (!SOUND_UI.PERSIST) return;
+  try {
+    window.localStorage.setItem(SOUND_UI.STORE_KEY, value ? '1' : '0');
+  } catch (error) {
+    console.warn('[gamba] состояние звука не сохранено', error);
+  }
+}
+
+// Общая шина: к ней подводятся и голоса, и трек, поэтому глушение — одна единица на слой,
+// а не обход всех играющих узлов. Создаётся вместе с первым голосом, а не с контекстом:
+// раскрутка сессии (kick) обязана доходить до выхода даже под глушителем.
+let bus = null;
+
+function busNode() {
+  if (!ctx) return null;
+  if (bus) return bus;
+  bus = ctx.createGain();
+  bus.gain.value = muted ? 0 : 1;
+  bus.connect(ctx.destination);
+  return bus;
+}
+
+function applyMute() {
+  if (!bus) return;
+  const target = muted ? 0 : 1;
+  const now = ctx.currentTime;
+  bus.gain.cancelScheduledValues(now);
+  bus.gain.setValueAtTime(bus.gain.value, now);
+  bus.gain.linearRampToValueAtTime(target, now + Math.max(0.01, SOUND_UI.MUTE_RAMP_S));
+}
+
+export function isMuted() {
+  return muted;
+}
+
+export function setMuted(next) {
+  muted = !!next;
+  storeMuted(muted);
+  applyMute();
+  return muted;
+}
+
+// Наружу для замера: на шину вешается анализатор, и пик на выходе читается как тот,
+// что идёт в динамик, — со всеми громкостями и фейдами сразу.
+export function audioBus() {
+  return busNode();
+}
 
 function ensureCtx() {
   if (dead) return null;
@@ -95,7 +160,7 @@ function playVoice(buf, gainValue, rate) {
   src.playbackRate.value = rate;
   const gain = ctx.createGain();
   gain.gain.value = gainValue;
-  src.connect(gain).connect(ctx.destination);
+  src.connect(gain).connect(busNode());
   while (voices.length >= SOUND_MAX_VOICES) {
     const old = voices.shift();
     try { old.stop(); } catch (error) { console.error('[gamba] голос не остановлен', error); }
@@ -167,7 +232,7 @@ export function tapMusic(element, { fftSize = 1024, smoothing = 0.7 } = {}) {
     analyser.fftSize = fftSize;
     analyser.smoothingTimeConstant = smoothing;
     src.connect(analyser);
-    analyser.connect(c.destination);
+    analyser.connect(busNode());
     musicNode = analyser;
     return analyser;
   } catch (error) {

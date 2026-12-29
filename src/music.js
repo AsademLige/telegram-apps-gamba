@@ -1,5 +1,5 @@
 import { BGM_ENABLED, BGM_FILES, BGM_VOLUME, BGM_AVOID_REPEAT, BGM_FADE_IN_S, BGM_FADE_STEP_MS, BGM_PRELOAD, BGM_FILE_VOLUMES } from './config.js';
-import { unlockAudio } from './sound.js';
+import { unlockAudio, isMuted } from './sound.js';
 
 // Отдельный слой от sound.js: треку на минуту буфер в памяти телефона ни к чему, здесь стримящий <audio>.
 // Слушатель на документе: кнопки мини-аппа — DOM, а не только канвас, музыка обязана заводиться с любой.
@@ -120,8 +120,11 @@ document.addEventListener('pointerdown', () => {
   else if (!playing || el.paused) play();
 }, true);
 
+// Под глушителем трек не заводится вовсе: стриминг минуты музыки в фоновом режиме стоит
+// трафика, а слуху игрока он под кнопкой не нужен. Раскрутка контекста при этом остаётся —
+// её делает слушатель выше, и снятие кнопки поднимает музыку с этого же касания.
 export function startMusic() {
-  if (started) return;
+  if (started || isMuted()) return;
   ensure();
   if (!el) return;
   started = true;

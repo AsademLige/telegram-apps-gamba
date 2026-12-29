@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { EQ_BG, EQ_SPILL } from './config.js';
+import { EQ_BG, EQ_SPILL, SOUND_UI } from './config.js';
 import { bgElement } from './music.js';
-import { tapMusic } from './sound.js';
+import { tapMusic, isMuted } from './sound.js';
 
 // Фоновый эквалайзер живёт в своём <canvas> ПОД прозрачным канвасом three.js
 // (см. index.html): сцена его не рисует, поэтому он остаётся в кадре на всех трёх
@@ -87,6 +87,9 @@ export function createBgEq(scene) {
   let silentS = 0;
   let warned = false;
   let bass = 0;
+  // Полосы дышат сами, когда трека нет, а соседу (бликам дилера) нужна не гребёнка, а
+  // правда: live — признак того, что уровни сейчас идут из спектра, а не из волны.
+  let live = false;
   let last = -1;
   let w = 0;
   let h = 0;
@@ -118,17 +121,22 @@ export function createBgEq(scene) {
   if (EQ_BG.BLEND) el.style.mixBlendMode = EQ_BG.BLEND;
   if (EQ_BG.BLUR_PX > 0) el.style.filter = `blur(${EQ_BG.BLUR_PX}px)`;
 
+  // Одна форма на обе тишины — до первого жеста и под глушителем; различаются только
+  // размах и длина волны.
+  function wave(i, t, amp, periodS) {
+    const p = bars > 1 ? i / (bars - 1) : 0.5;
+    const phase = (t / Math.max(0.2, periodS)) * Math.PI * 2 - (p - 0.5) * 2.4;
+    // Вторая гармоника держит форму не монотонной: без неё хвост полос упирался бы в
+    // FLOOR ровной лестницей, и это читалось бы застывшим кадром, а не дыханием.
+    const shape = Math.sin(phase) * 0.7 + Math.sin(phase * 2.3 + 1.1) * 0.3;
+    const front = 0.35 + 0.65 * Math.sin(p * Math.PI);
+    return amp * Math.pow(Math.max(0, shape), 1.5) * front;
+  }
+
   // До жеста трек молчит (WebView не отпускает play()), и без дыхания слой выглядел бы
   // сломанным. Тот же ход выручает, если анализатор так и не дождался данных.
   function idleWave(i, t) {
-    if (!EQ_BG.IDLE) return 0;
-    const p = bars > 1 ? i / (bars - 1) : 0.5;
-    const phase = (t / Math.max(0.2, EQ_BG.IDLE_PERIOD_S)) * Math.PI * 2 - (p - 0.5) * 2.4;
-    // Вторая гармоника держит форму не монотонной: без неё хвост полос упирался бы в
-    // FLOOR ровной лестницей, и это читалось бы застывшим кадром, а не дыханием.
-    const wave = Math.sin(phase) * 0.7 + Math.sin(phase * 2.3 + 1.1) * 0.3;
-    const front = 0.35 + 0.65 * Math.sin(p * Math.PI);
-    return EQ_BG.IDLE_AMP * Math.pow(Math.max(0, wave), 1.5) * front;
+    return EQ_BG.IDLE ? wave(i, t, EQ_BG.IDLE_AMP, EQ_BG.IDLE_PERIOD_S) : 0;
   }
 
   function readLevels(step, now) {
@@ -170,9 +178,20 @@ export function createBgEq(scene) {
     }
 
     const t = now / 1000;
+    // Под глушителем зал не слышит трека: и свои колебания, и спектр молчат. Раньше
+    // полосы падали на пол, и слой выглядел выключенной кнопкой; теперь он дышит своей
+    // волной, но live остаётся ложным — блики дилера обязаны реагировать на настоящий
+    // звук, а не на нарисованную тишину.
+    const hushed = SOUND_UI.EQ_FOLLOWS_MUTE && isMuted();
+    live = playing && !blind && !hushed;
+    const hushWave = hushed && EQ_BG.MUTE_WAVE;
     for (let i = 0; i < bars; i += 1) {
       let target;
-      if (blind) {
+      if (hushWave) {
+        target = wave(i, t, EQ_BG.IDLE_AMP * EQ_BG.MUTE_AMP, EQ_BG.MUTE_PERIOD_S);
+      } else if (hushed) {
+        target = 0;
+      } else if (blind) {
         target = idleWave(i, t);
       } else {
         const [from, to] = bands[i];
@@ -318,6 +337,7 @@ export function createBgEq(scene) {
     levels,
     get anchor() { return [anchorY, anchorH]; },
     get bass() { return bass; },
+    get live() { return live; },
     get analyser() { return analyser; },
   };
 }

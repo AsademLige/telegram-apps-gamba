@@ -3,17 +3,15 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { buildTable } from './table_model.js';
 import { buildBJProps } from './bj_props.js';
+import { buildBJMarkers } from './bj_layout.js';
 import { ensureLabelFont, paintLabel } from './card_label.js';
+import { bandGeometry, clampChannel, mapAverage, seamAt, triangleSpans } from './chip_slice.js';
 
 const easeOut = (p) => 1 - Math.pow(1 - p, 3);
 const easeInOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
 
 // Разброс углов: идеально совмещённая стопка читается пластиной, «из руки» — колодой.
 const jitter = (k) => Math.sin(k * 12.9898) * 0.05;
-
-// Компонента альбедо выше единицы осветляет жетон сверх текстуры; потолок держит
-// тон в пределах, где умножение не превращает фишку в плоское пятно.
-const clampChannel = (v) => Math.max(0, Math.min(6, v));
 
 // '#rrggbb' → 'rgba(r,g,b,a)': ступени градиента ореола обязаны гаснуть в прозрачность
 // своего же цвета, а не в чёрный.
@@ -60,7 +58,7 @@ function bakeFaces(cfg) {
   return { canvas: sheet, tiles };
 }
 
-export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, renderer, dracoPath }) {
+export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, markersCfg, renderer, dracoPath }) {
   const draco = new DRACOLoader();
   draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
   const loader = new GLTFLoader();
@@ -324,28 +322,6 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     });
   }
 
-  // Средний цвет текстуры жетона в линейном пространстве: тон номинала подбирается
-  // под него, иначе умножение дало бы произведение цвета на краску фишки.
-  function mapAverage(tex) {
-    const img = tex?.source?.data;
-    if (!img || !img.width) return null;
-    const cv = document.createElement('canvas');
-    cv.width = 16;
-    cv.height = 16;
-    const cx = cv.getContext('2d', { willReadFrequently: true });
-    cx.drawImage(img, 0, 0, 16, 16);
-    const d = cx.getImageData(0, 0, 16, 16).data;
-    const acc = [0, 0, 0];
-    let n = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 32) continue;
-      acc[0] += d[i]; acc[1] += d[i + 1]; acc[2] += d[i + 2];
-      n += 1;
-    }
-    if (!n) return null;
-    return new THREE.Color().setRGB(acc[0] / (255 * n), acc[1] / (255 * n), acc[2] / (255 * n), THREE.SRGBColorSpace);
-  }
-
   if (chipsGltf) {
     const pile = chipsGltf.scene.getObjectByName(chipsCfg.NODE);
     if (!pile) throw new Error(`${chipsCfg.URL}: не найден узел ${chipsCfg.NODE}`);
@@ -437,6 +413,10 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
       chipPiles.push({
         i,
         group: outer,
+        // Сама горстка: нарезка ставки на маленькие стопки идёт в её кадре, а смещения
+        // стопок задаются в юнитах стола и переводятся через матрицу этого узла.
+        stackMesh: keep || null,
+        cluster: null,
         mats,
         // Тон до затемнения: выбор кладется умножением, и без базы обратный ход
         // выбранной фишки собирал бы цвет из уже потемневшего соседом значения.
@@ -449,9 +429,24 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
         dir: new THREE.Vector3(Math.sin(outer.rotation.y), 0, Math.cos(outer.rotation.y)),
         pos: new THREE.Vector3(pos[0], -chipsCfg.SINK, pos[1]),
         anim: null,
+        // Горстка живёт в трёх состояниях: в стойке ('rack'), на ставке ('bet') и
+        // сыгранная ('gone'). Из 'gone' она выходит только через releaseBet, поэтому
+        // взрыв фишек не мешает столу дальше торговаться.
+        state: 'rack',
+        // Подъём над сукном на дуге переезда и множитель размера при схлопывании.
+        bob: 0,
+        scl: 1,
+        badgeA: 1,
       });
     });
   }
+
+  // Печатная разметка мест под карты — декор стола: в fitObjects она не попадает, иначе
+  // невидимая рамка двигала бы камеру вместе с рядом.
+  buildBJMarkers({
+    cfg: markersCfg, group, rows, spacing, max: MAX, tableCfg, renderer,
+    cardW: cardsCfg.WIDTH, cardL: size.y * scale,
+  });
 
   // Зона кадрирования: ряды карт и фишки задают силуэт невидимым прямоугольником —
   // видимый декор (стол, сукно, колода) камеру двигать не должен.
@@ -469,10 +464,21 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
   let pickedChip = -1;
   let phase = 'idle';
   let pendingCard = null;
-  let onSettled = null;
   let onCue = null;
   let deadline = 0;
+  let settledHooks = [];
   let cueVoices = {};
+
+  // Точка ставки на сукне. BET_SPOT.ENABLED=false — прежний стол: фишки весь раунд
+  // молчат в стойке, и ни placeBet, ни vanish ничего не делают.
+  const betSpot = chipsCfg.BET_SPOT && chipsCfg.BET_SPOT.ENABLED ? chipsCfg.BET_SPOT : null;
+  const betPos = betSpot
+    ? new THREE.Vector3(betSpot.POS[0], -chipsCfg.SINK, betSpot.POS[1]) : null;
+  let betPile = null;
+  // Запрет возврата ставки: пока исход раунда не разыгран, горстка не своя. Ставится в тот
+  // же кадр, где сервер сказал «done», и снимается, когда ставка ушла в выдачу, в провал или
+  // домой.
+  let betHeld = false;
 
   function rowPose(row, i, faceUp, pending = false) {
     // Нераскрытая карта добора отстоит от руки и выдвинута к игроку: встык она
@@ -531,10 +537,12 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     write();
   }
 
+  // Очередь, а не один слот: вторая синхронизация, пришедшаяся на незакрытую первую,
+  // сбрасывала её резолвер, и ждущий «стол лёг» навечно оставался занятым столом.
   function waitSettled(ms) {
     if (!isBusy()) return Promise.resolve();
     deadline = performance.now() + ms;
-    return new Promise((res) => { onSettled = res; });
+    return new Promise((res) => { settledHooks.push(res); });
   }
 
   // Состояние стола из ответа сервера: новые карты выходят из-под колоды,
@@ -567,13 +575,21 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     const seen = new Set();
     let order = 0;
     let maxDelay = 0;
+    // Счётчик новых карт дилера: ряд кладётся в своём темпе (BJ_CARDS.DEALER_DELAY_S /
+    // DEALER_STAGGER_S), и шаг берётся по числу карт, вышедших из-под колоды в этом
+    // вызове, а не по индексу в ряду — вскрытие добирает карты поверх уже лежащих.
+    let dealerNew = 0;
     for (const item of layout) {
       const c = slots[item.row][item.i];
       if (!c) continue;
       seen.add(c);
       const to = rowPose(item.row, item.i, item.faceUp, item.pending);
       if (!c.card.visible) {
-        const delay = deal ? order * cardsCfg.DEAL_STAGGER_S : 0;
+        let delay = deal ? order * cardsCfg.DEAL_STAGGER_S : 0;
+        if (item.row === 'dealer') {
+          delay += cardsCfg.DEALER_DELAY_S + dealerNew * cardsCfg.DEALER_STAGGER_S;
+          dealerNew += 1;
+        }
         order += 1;
         maxDelay = Math.max(maxDelay, delay);
         c.card.visible = true;
@@ -652,7 +668,12 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
 
   function write() {
     for (const list of Object.values(slots)) for (const c of list) place(c);
-    for (const p of chipPiles) p.group.position.copy(p.pos);
+    for (const p of chipPiles) {
+      p.group.position.set(p.pos.x, p.pos.y + p.bob, p.pos.z);
+      // Схлопывание сыгранной ставки — масштаб группы, а не видимость: горстка должна
+      // уйти через ноль на глазах, а не исчезнуть кадром раньше.
+      p.group.scale.setScalar(p.scl);
+    }
   }
 
   // Тонировка ставки. База гашения сцены (userData.__fade) перезаписывается вместе
@@ -666,6 +687,15 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     }
     p.badgeMat.color.copy(p.badgeBase).multiplyScalar(p.lit);
     if (p.badgeMat.userData.__fade) p.badgeMat.userData.__fade.color.copy(p.badgeBase).multiplyScalar(p.lit);
+  }
+
+  // Прозрачность плашки правится тем же приёмом, что и тон: база гашения сцены
+  // обновляется вместе с материалом, иначе на смене режима цифра вспыхнула бы полной
+  // яркостью на один кадр.
+  function paintBadge(p) {
+    const a = chipsCfg.LABEL.ALPHA * p.badgeA;
+    p.badgeMat.opacity = a;
+    if (p.badgeMat.userData.__fade) p.badgeMat.userData.__fade.opacity = a;
   }
 
   // Один шаг анимации карты: зазор delay держит карту на месте, но анимация уже
@@ -701,11 +731,245 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
 
   function advanceChip(p, dt) {
     if (!p.anim) return false;
-    p.anim.t += dt;
-    const u = Math.min(1, p.anim.t / Math.max(1e-3, p.anim.dur));
-    p.pos.lerpVectors(p.anim.from, p.anim.to, easeOut(u));
-    if (u >= 1) p.anim = null;
+    const a = p.anim;
+    a.t += dt;
+    const u = Math.min(1, a.t / Math.max(1e-3, a.dur));
+    const e = a.ease(u);
+    p.pos.lerpVectors(a.from, a.to, e);
+    p.bob = a.arc * Math.sin(Math.PI * u);
+    p.scl = a.fromScl + (a.toScl - a.fromScl) * e;
+    if (u >= 1) {
+      p.anim = null;
+      p.bob = 0;
+      p.scl = a.toScl;
+      if (a.hide) p.group.visible = false;
+    }
     return true;
+  }
+
+  // Поездка горстки: тот же узор, что у карт, только по трём осям сразу — положение,
+  // дуга над сукном и размер. Плашка номинала гаснет своим темпом в update(), не внутри
+  // анимации: иначе смена ставки на лету оставила бы цифру гореть наполовину.
+  function moveChip(p, to, dur, { arc = 0, ease = easeOut, scl = null, hide = false } = {}) {
+    p.anim = {
+      t: 0,
+      dur: Math.max(1e-3, dur),
+      from: p.pos.clone(),
+      to,
+      arc,
+      ease,
+      fromScl: p.scl,
+      toScl: scl === null ? p.scl : scl,
+      hide,
+    };
+  }
+
+  // Ставка на сукне — горстка маленьких стопок, а не одна башня: горстка режется на
+  // SLICES полос и выкладывается REPEATS копиями, поэтому жетонов вдвое больше, а каждая
+  // стопка вдвое ниже выбранной. Полосы переиспользуют геометрию и материал исходной
+  // горстки, а не клонируют её: тон, свечение и гашение сцены остаются одними.
+  function buildCluster(p) {
+    if (p.cluster) return p.cluster;
+    const cl = betSpot && betSpot.CLUSTER;
+    const mesh = p.stackMesh;
+    if (!cl || !cl.ENABLED || !mesh || !mesh.parent) return null;
+    const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry;
+    const pos = src.attributes.position;
+    if (!pos) return null;
+    // Горстка повёрнута своим YAW_DEG и уменьшена до SPAN, поэтому вектор стола и вектор
+    // её родителя — разные кадры. Линейная часть полной матрицы родителя переводит смещения
+    // и высоту стопок в юниты стола: иначе ряд разворачивался бы вместе с номиналом, и для
+    // фишки «50» встал бы вдоль глубины стола, прямо на ряд дилера.
+    group.updateMatrixWorld(true);
+    mesh.parent.updateMatrixWorld(true);
+    const toGroup = new THREE.Matrix4().multiplyMatrices(
+      new THREE.Matrix4().copy(group.matrixWorld).invert(), mesh.parent.matrixWorld);
+    const toPile = new THREE.Matrix3().setFromMatrix4(toGroup).invert();
+    const per = new THREE.Vector3(0, 1, 0).applyMatrix3(new THREE.Matrix3().setFromMatrix4(toGroup)).length();
+    const k = cl.SCALE > 0 ? cl.SCALE : 1;
+    const spans = triangleSpans(pos);
+    // Центр горстки не совпадает с началом координат её узла, а масштаб тянет геометрию
+    // именно вокруг начала: без поправки уменьшенная стопка уезжала бы от точки ставки на
+    // (1 - SCALE) этого смещения, и куча встала бы в стороне от места ставки.
+    src.computeBoundingBox();
+    const mid = src.boundingBox.getCenter(new THREE.Vector3());
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const [a, b] of spans) {
+      if (a < lo) lo = a;
+      if (b > hi) hi = b;
+    }
+    const h = hi - lo;
+    let slices = Math.max(1, cl.SLICES | 0);
+    while (slices > 1 && h / slices < cl.MIN_SLICE) slices -= 1;
+    const edges = [lo];
+    for (let j = 1; j < slices; j += 1) {
+      edges.push(seamAt(spans, lo + (h * j) / slices, cl.CUT_WINDOW, cl.CUT_STEP));
+    }
+    edges.push(hi);
+    const bands = [];
+    for (let j = 0; j + 1 < edges.length; j += 1) {
+      bands.push({ geo: bandGeometry(src, spans, edges[j], edges[j + 1]), base: edges[j] });
+    }
+    const piles = bands.length * Math.max(1, cl.REPEATS | 0);
+    const out = [];
+    let tallest = 0;
+    for (let j = 0; j < piles; j += 1) {
+      const band = bands[j % bands.length];
+      if (!band.geo.attributes.position) continue;
+      const raw = cl.OFFS[j % cl.OFFS.length];
+      const off = new THREE.Vector3(raw[0], 0, raw[1]).applyMatrix3(toPile);
+      // Высота каждой стопки своя: множитель растягивает полосу по вертикали, и куча
+      // выглядит ссыпанной в одну точку, а не расставленной по линейке.
+      const tall = (cl.TALL && cl.TALL[j % cl.TALL.length]) || 1;
+      tallest = Math.max(tallest, (band.geo.boundingBox ? band.geo.boundingBox.max.y - band.geo.boundingBox.min.y : 0) * tall);
+      const piece = new THREE.Mesh(band.geo, mesh.material);
+      piece.scale.set(k, k * tall, k);
+      // Смещение задаётся в юнитах стола, а низ полосы встаёт на уровень дна горстки:
+      // геометрия хранит абсолютные высоты, поэтому сдвиг считается с учётом SCALE и TALL.
+      piece.position.set(
+        mesh.position.x + off.x + (1 - k) * mid.x,
+        mesh.position.y + lo - k * tall * band.base,
+        mesh.position.z + off.z + (1 - k) * mid.z);
+      piece.rotation.y = THREE.MathUtils.degToRad((cl.YAW_DEG && cl.YAW_DEG[j % cl.YAW_DEG.length]) || 0);
+      // Слой наследуется от горстки: узлы, собранные после изоляции сцены, сами бы в
+      // кадр стола не попали.
+      piece.layers.mask = mesh.layers.mask;
+      piece.visible = false;
+      mesh.parent.add(piece);
+      out.push(piece);
+    }
+    p.cluster = out;
+    // Верх горстки нужен камере подъезда: без него ставка уходила бы за верхнюю грань кадра.
+    p.clusterH = tallest * k * per;
+    return out.length ? out : null;
+  }
+
+  // На столе горстка превращается в кучку стопок, в стойке снова становится одной башней:
+  // исходная сетка остаётся единственной, пока ставка не лежит на сукне.
+  function setCluster(p, on) {
+    const meshes = on ? buildCluster(p) : p.cluster;
+    if (!meshes || !p.stackMesh) return;
+    for (const m of meshes) m.visible = on;
+    p.stackMesh.visible = !on;
+  }
+
+  // Горстка встаёт на своё место в стойке — без анимации и без права на полпути.
+  function homeChip(p) {
+    p.state = 'rack';
+    p.anim = null;
+    p.pos.copy(p.base);
+    p.bob = 0;
+    p.scl = 1;
+    p.group.visible = true;
+    setCluster(p, false);
+  }
+
+  function placeBet({ instant = false } = {}) {
+    if (!betPos) return false;
+    const p = chipPiles[pickedChip];
+    if (!p || p === betPile) return false;
+    // Прежняя ставка ещё не успела вернуться (смена номинала, ошибка сервера): она
+    // встаёт в стойку кадром раньше, и на столе остаётся одна горстка, а не две.
+    if (betPile) homeChip(betPile);
+    // Выбранная горстка обязана быть целой: та же ставка второй партией после провала
+    // приходит туда, где её уже спрятала vanishBet.
+    if (p.state !== 'rack') homeChip(p);
+    betPile = p;
+    p.state = 'bet';
+    setCluster(p, true);
+    if (instant) p.pos.copy(betPos);
+    else {
+      moveChip(p, betPos.clone(), betSpot.TIME_S, { arc: betSpot.ARC, ease: easeInOut });
+      // Сигнал ставки уходит на старт поездки, а не на ответ сервера: иначе свист
+      // опережал бы движение фишек. Доводка стола (instant) едет без звука.
+      if (onCue) onCue('bet');
+    }
+    write();
+    return true;
+  }
+
+  // Ставка под запретом возврата, пока раунд не разыгран: фаза стола гаснет раньше, чем
+  // карты доедут до суда, и без запрета пауза баннера уводила бы горстку домой раньше
+  // взрыва или провала.
+  function holdBet() {
+    if (!betPile || betHeld) return false;
+    betHeld = true;
+    return true;
+  }
+
+  // Снятие запрета. Если горстка всё ещё на сукне — ставку судили вне сцены, — она едет
+  // в стойку обычным поездом.
+  function freeBet({ instant = false } = {}) {
+    if (!betHeld) return false;
+    betHeld = false;
+    return returnBet({ instant });
+  }
+
+  function returnBet({ instant = false } = {}) {
+    const p = betPile;
+    // Сыгранная ставка не возвращается: она уже в выдаче или в провале и ждёт releaseBet,
+    // иначе фишки проступили бы в стойке посреди полёта горсти. Под запретом возврат молчит
+    // именно потому, что судьбу горстки решает тот, кто запрет держит.
+    if (!p || p.state === 'gone' || betHeld) return false;
+    betPile = null;
+    // Ничья возвращает ставку игроку: горстка едет домой тем же поездом, что пришла.
+    if (p.state === 'bet' && !instant) {
+      p.state = 'rack';
+      moveChip(p, p.base.clone(), betSpot ? betSpot.RETURN_TIME_S : chipsCfg.PICK_TIME_S, {
+        arc: betSpot ? betSpot.RETURN_ARC : 0, ease: easeInOut,
+      });
+    } else {
+      homeChip(p);
+    }
+    write();
+    return true;
+  }
+
+  // Сыгранная ставка: провал схлопывает горстку в точку на сукне, выигрыш — в той же
+  // точке отдаёт её выдаче. Возврат в стойку отдельный (releaseBet), чтобы горстка не
+  // проступила в кадре, где жетоны ещё летят.
+  function vanishBet({ instant = false } = {}) {
+    const p = betPile;
+    if (!p) return false;
+    p.state = 'gone';
+    if (instant || !betSpot) {
+      p.anim = null;
+      p.bob = 0;
+      p.scl = 0;
+      p.group.visible = false;
+      write();
+      return true;
+    }
+    moveChip(p, p.pos.clone(), betSpot.VANISH_TIME_S, { scl: 0, hide: true, ease: easeOut });
+    return true;
+  }
+
+  function releaseBet() {
+    const p = betPile;
+    if (!p || p.state !== 'gone') return false;
+    betPile = null;
+    homeChip(p);
+    write();
+    return true;
+  }
+
+  // Точка взрыва в локальных координатах стола: поток выигрыша живёт в этой же группе.
+  // Выключенный BET_SPOT оставляет ставке стойку — жетоны бьют оттуда, где фишки и лежали.
+  function betPosition() {
+    if (betPile) return betPile.pos.clone();
+    if (betPos) return betPos.clone();
+    const p = chipPiles[pickedChip];
+    return p ? p.pos.clone() : null;
+  }
+
+  // Верх ставки в мировых координатах: точка, вокруг которой подъезжающая камера держит
+  // горстку в кадре. Пока ставки на сукне нет, точки нет и подъезд кадрируется по картам.
+  function betTopPoint() {
+    if (!betPile) return null;
+    group.updateMatrixWorld(true);
+    return group.localToWorld(new THREE.Vector3(
+      betPile.pos.x, -chipsCfg.SINK + (betPile.clusterH || 0), betPile.pos.z));
   }
 
   function setSelectedChip(i) {
@@ -713,7 +977,12 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     pickedChip = i;
   }
 
-  function setPhase(next) {
+  function setPhase(next, { instant = false } = {}) {
+    // Ставка ложится на стол в том же кадре, где колода сходится в руку: игрок платит
+    // до того, как увидит свои карты. Обратный ход в 'idle' закрывает раунд — ошибка,
+    // разрыв или доигранная без нас партия, — и горстка возвращается в стойку сама.
+    if (next !== 'idle' && phase === 'idle') placeBet({ instant });
+    else if (next === 'idle' && phase !== 'idle') returnBet({ instant });
     phase = next;
   }
 
@@ -772,6 +1041,21 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
       for (const m of p.mats) {
         if (m.emissiveIntensity !== glow) m.emissiveIntensity = glow;
       }
+      // Плашка номинала горит только в стойке: на столе лежит ставка, а не витрина, и
+      // цифра под краем карты читалась бы обрезанной.
+      const badgeWant = p.state === 'rack' ? 1 : 0;
+      if (p.badgeA !== badgeWant) {
+        const fadeS = (betSpot && betSpot.BADGE_FADE_S) || chipsCfg.LIT_FADE_S;
+        const step = Math.max(0, Math.min(1, dt / Math.max(1e-3, fadeS)));
+        p.badgeA = p.badgeA > badgeWant
+          ? Math.max(badgeWant, p.badgeA - step)
+          : Math.min(badgeWant, p.badgeA + step);
+        paintBadge(p);
+        dirty = true;
+      }
+      // В стойку горстку ведёт этот общий возврат; на ставке и в выдаче у неё своё
+      // расписание, и «вернись на базу» сбросил бы её со стола посреди партии.
+      if (p.state !== 'rack') continue;
       const to = p.base.clone();
       if (chosen) {
         // Фишка подаётся на стол (−z ряда), а не к игроку: кромка кадра за спиной дилера.
@@ -779,7 +1063,7 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
         to.y += chipsCfg.PICK_LIFT;
       }
       if (!p.anim && to.distanceToSquared(p.pos) > 1e-9) {
-        p.anim = { t: 0, dur: chipsCfg.PICK_TIME_S, from: p.pos.clone(), to };
+        moveChip(p, to, chipsCfg.PICK_TIME_S);
       }
     }
 
@@ -787,12 +1071,12 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     // бы приподнятой на полпути последнего вздоха.
     if (dirty) write();
 
-    if (onSettled && (!isBusy() || (deadline && nowMs >= deadline))) {
+    if (settledHooks.length && (!isBusy() || (deadline && nowMs >= deadline))) {
       if (deadline && isBusy()) snapNow();
       deadline = 0;
-      const res = onSettled;
-      onSettled = null;
-      res();
+      const hooks = settledHooks;
+      settledHooks = [];
+      for (const res of hooks) res();
     }
   }
 
@@ -874,6 +1158,14 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, re
     collect,
     setSelectedChip,
     setPhase,
+    placeBet,
+    returnBet,
+    holdBet,
+    freeBet,
+    vanishBet,
+    releaseBet,
+    betPosition,
+    betTopPoint,
     update,
     pickChip,
     pickDraw,

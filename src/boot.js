@@ -1,7 +1,8 @@
 import { loadEnvConfig } from './api.js';
 import { DEBUG_MODE } from './context.js';
-import { initScene } from './scene.js';
+import { initScene, sceneState } from './scene.js';
 import { bindGame, loadState, renderCounters, syncBet } from './game.js';
+import { maybeRunTutorial, resetTutorial } from './onboarding.js';
 // Импорт ради эффекта: слушатель на документе регистрируется при загрузке модуля.
 import './music.js';
 
@@ -27,6 +28,9 @@ function showFatal(message) {
 (async () => {
   await loadEnvConfig();
   bindGame();
+  // ?tutorial=1 снимает отметки пройденных столов: иначе с каждого телефона
+  // обучение смотрелось бы один раз в жизни, а подкрутить его надо на каждом кадре.
+  if (new URLSearchParams(window.location.search).get('tutorial') === '1') resetTutorial();
 
   try {
     await initScene(setProgress);
@@ -44,6 +48,9 @@ function showFatal(message) {
     renderCounters();
     setProgress(100);
     hideLoading();
+    // Автомат — стартовый стол: на него входят без switchMode, поэтому его тур
+    // запускается здесь, а все остальные — в конце switchMode.
+    maybeRunTutorial(sceneState.mode);
   } catch (error) {
     console.error('[gamba] запуск не удался', error);
     showFatal(error.message);

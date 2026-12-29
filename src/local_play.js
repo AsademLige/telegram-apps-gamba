@@ -53,6 +53,10 @@ export const DICE_AWARDS = { minor: 15, major: 55 };
 export const DICE_BET = 10;
 // Множители как в домене: преимущество стола держится одинаковым на всех исходах.
 export const DICE_BET_MULTIPLIERS = { minor: 2, major: 5 };
+// Сантиметры поверх выигрыша — те же числа, что LENGTH_WIN_* в домене: шанс один на
+// любое предсказание, а платит «ровно 7» втрое, потому что выигрывает втрое реже.
+// Бросок идётся только на выигрыше, как в Python: на промахе шанс не расходуется.
+export const DICE_LENGTH_WIN = { ENABLED: true, CHANCE: 30, minor: 1, major: 3 };
 
 let localFreeAvailable = true;
 
@@ -68,7 +72,7 @@ export function localDiceState() {
   };
 }
 
-export function localDice(action, money, mode = 'free') {
+export function localDice(action, money, length = 0, mode = 'free') {
   const paid = mode === 'bet';
   if (paid && money < DICE_BET) return { error: 'not_enough_money' };
 
@@ -83,14 +87,18 @@ export function localDice(action, money, mode = 'free') {
       ? (paid ? DICE_BET * DICE_BET_MULTIPLIERS.major : DICE_AWARDS.major)
       : 0;
 
+  const cm = award > 0 && DICE_LENGTH_WIN.ENABLED && Math.floor(Math.random() * 100) < DICE_LENGTH_WIN.CHANCE
+    ? (isMajorWin ? DICE_LENGTH_WIN.major : DICE_LENGTH_WIN.minor)
+    : 0;
+
   // Час тратит только бесплатный бросок: last_dice_play на сервере пишет лишь он.
   if (!paid) localFreeAvailable = false;
 
   return {
-    dice, sum, award,
+    dice, sum, award, length: cm,
     bet: paid ? DICE_BET : 0,
     is_minor_win: isMinorWin, is_major_win: isMajorWin,
-    user: { money: money + award - (paid ? DICE_BET : 0) },
+    user: { money: money + award - (paid ? DICE_BET : 0), length: length + cm },
     dice_state: localDiceState(),
   };
 }
