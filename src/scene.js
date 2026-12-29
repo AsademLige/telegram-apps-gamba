@@ -15,6 +15,7 @@ import {
   FIT_EXCLUDE_BELOW_Y, FIT_BOTTOM_CLEARANCE, FIT_SHIFT_X, FIT_NODES,
   MACHINE_FACE_FACTOR, MODEL_URL,
   SPIN_DURATION, REEL_STOP_STAGGER, ANIM_DEADLINE_FACTOR, HOTSPOTS_ENABLED, TAP_MOVE_LIMIT,
+  SPIN_LOOP_ENABLED, SPIN_LOOP_TURN_S,
   REEL_INERTIA_ENABLED, REEL_OVERSHOOT_DEG, REEL_SETTLE_TIME, REEL_LAND_LEAD_S,
   LEVER_ENABLED, LEVER_PULL_DEG, LEVER_DIRECTION, LEVER_REST_DEG, LEVER_PIVOT,
   IDLE_SWAY_ENABLED, IDLE_SWAY_DEG, IDLE_SWAY_PERIOD_S,
@@ -1187,7 +1188,7 @@ function primeDiceStage() {
   }
 }
 
-export async function initScene(onProgress) {
+export async function initScene() {
   const wrap = document.getElementById('scene-wrap');
 
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -1221,13 +1222,12 @@ export async function initScene(onProgress) {
   sceneState.camera = camera;
   sceneState.scene = scene;
 
-  onProgress?.(30);
-
   const sm = await createSlotMachine({
     renderer, scene,
     modelUrl: MODEL_URL,
     tune: {
       SPIN_DURATION, REEL_STOP_STAGGER, ANIM_DEADLINE_FACTOR,
+      SPIN_LOOP_ENABLED, SPIN_LOOP_TURN_S,
       REEL_INERTIA_ENABLED, REEL_OVERSHOOT_DEG, REEL_SETTLE_TIME, REEL_LAND_LEAD_S,
       LEVER_ENABLED, LEVER_PULL_DEG, LEVER_DIRECTION, LEVER_REST_DEG, LEVER_PIVOT,
       TAUNT: MACHINE_HIT_SPIN,
@@ -1609,8 +1609,6 @@ export async function initScene(onProgress) {
   const bgEq = createBgEq(scene);
   sceneState.bgEq = bgEq;
 
-  onProgress?.(90);
-
   preloadSounds();
   if (HOTSPOTS_ENABLED) bindModelTap(renderer.domElement);
 
@@ -1651,7 +1649,6 @@ export async function initScene(onProgress) {
       console.error('[gamba] прогрев кадра костей не удался', error);
     }
   }
-  onProgress?.(95);
   renderer.setAnimationLoop(() => sceneState.tick(clock.getDelta(), performance.now()));
 
   addEventListener('resize', () => {

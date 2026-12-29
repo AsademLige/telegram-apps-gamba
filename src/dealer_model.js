@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadTextureBytes } from './loader.js';
 
 // Дилер за столом — не меш, а кадр: анимация приходит атласом, где шесть поз
 // стоят строкой слева направо. Поэтому здесь нет ни скелета, ни морфинга: есть
@@ -18,7 +19,7 @@ const texCache = new Map();
 const clipCache = new Map();
 
 function loadTexture(url, { srgb, anisotropy }) {
-  return new THREE.TextureLoader().loadAsync(url).then((tex) => {
+  return loadTextureBytes(url).then((tex) => {
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;

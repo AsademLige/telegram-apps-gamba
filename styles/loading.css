@@ -1,0 +1,124 @@
+/* Экран загрузки, снятый с «охоты»: крупный титул, толстая плашка прогресса с
+   жёсткой тенью и надпись, меняющая цвет ровно на краю заливки. Палитра — общие
+   переменные мини-игр из style.css, поэтому цвета совпадают с охотой напрямую. */
+
+#loading {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--hud-deep);
+  color: var(--hud-cream);
+  text-align: center;
+  padding: 0 24px;
+  transition: opacity 0.35s;
+}
+
+#loading.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loading-header {
+  width: min(78vw, 520px);
+  margin: 0 auto 30px auto;
+}
+
+.loading-title {
+  display: block;
+  width: 100%;
+  /* «TRASH LOTO» — десять знаков по кеглю в ширину: на узком экране в полосу
+     (78 vw) входит только с поджатием, поэтому кегль тянется за шириной.
+     Центром, а не растяжкой: разведённые по краям буквы читались разорванными. */
+  font-size: min(36px, 7.5vw);
+  line-height: 1.2;
+  font-weight: 900;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--hud-cream);
+  text-shadow: 4px 4px 0 var(--hud-shadow);
+  text-align: center;
+}
+
+.loading-subtitle {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--hud-sage);
+  text-shadow: 2px 2px 0 var(--hud-shadow);
+  text-align-last: center;
+  letter-spacing: 2px;
+}
+
+/* Автомат не поднялся: та же пластинка, только красным — как ошибка в баннере. */
+#loading.fatal .loading-subtitle {
+  color: var(--hud-danger);
+}
+
+.loading-progress {
+  position: relative;
+  width: min(78vw, 520px);
+  height: 56px;
+  background: var(--hud-panel);
+  border: 3px solid var(--hud-cream);
+  box-shadow: 5px 5px 0 var(--hud-shadow);
+  overflow: hidden;
+  margin: 0 auto;
+}
+
+.loading-progress.hidden {
+  display: none;
+}
+
+.loading-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: var(--hud-tan);
+}
+
+.loading-progress-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 10px;
+  pointer-events: none;
+  /* Граница на --p ведёт src/loader.js: до края заливки буквы тёмные (горят на
+     песочной плашке), после — песочные (тонут в тёмной лунке). */
+  background: linear-gradient(90deg,
+      var(--hud-deep) 0%,
+      var(--hud-deep) var(--p, 0%),
+      var(--hud-tan) var(--p, 0%),
+      var(--hud-tan) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+}
+
+@media (max-width: 360px) {
+  .loading-subtitle {
+    font-size: 10px;
+    letter-spacing: 1px;
+  }
+
+  .loading-progress {
+    width: 82vw;
+    height: 44px;
+  }
+
+  .loading-progress-text {
+    font-size: 16px;
+    letter-spacing: 4px;
+  }
+}

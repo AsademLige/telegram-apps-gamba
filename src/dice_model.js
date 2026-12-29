@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { createDicePhysics, newDieState } from './dice_physics.js';
 import { buildTable } from './table_model.js';
+import { loadTextureBytes } from './loader.js';
 
 export const TUNE = {
   DICE_GRAVITY: 2.4,
@@ -93,7 +94,7 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
   const alt = cfg.DICE_ALT || {};
   let altMaterial = null;
   if (alt.ENABLED && alt.URL) {
-    const tex = await new THREE.TextureLoader().loadAsync(alt.URL);
+    const tex = await loadTextureBytes(alt.URL);
     const base = proto.material.map;
     if (base) {
       tex.colorSpace = base.colorSpace;

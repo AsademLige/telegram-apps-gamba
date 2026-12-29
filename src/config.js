@@ -2185,6 +2185,10 @@ export const SWIPE = {
 // Переопределяют TUNE в slot_model.js.
 export const SPIN_DURATION = 1.5;
 export const REEL_STOP_STAGGER = 0.45;
+// Отложенный итог: барабаны срываются на ручке и наматывают холостой оборот, пока идёт
+// запрос; TURN_S — секунд на оборот. false — прежний порядок: спин ждёт ответ, потом крутит.
+export const SPIN_LOOP_ENABLED = true;
+export const SPIN_LOOP_TURN_S = 0.35;
 // Страховка по часам: при вставшем цикле отрисовки (вкладка спрятана, страница заморожена) спин разрешается через dur × фактор и доводит барабаны до серверного итога; 1.6 — живой спин не успевает упереться.
 export const ANIM_DEADLINE_FACTOR = 1.6;
 

@@ -257,27 +257,41 @@ export async function spin() {
 
   // Ставка известна до запроса и не меняется пока спин занят: её и списываем с плашки.
   const staked = bet();
+  // Снимок строго до applyUser: иначе цифрам не от чего начинать бег.
+  // База уже урезана на ставку: приз на кружке стартует от списанного числа,
+  // иначе наградная вспышка вернула бы стейк на плашку на пару кадров.
+  const before = counterSnapshot();
+  accrualBase = BET_DEDUCT.ENABLED ? { ...before, money: before.money - staked } : before;
 
-  try {
-    const payload = await requestSpin();
-
-    if (payload.error === 'not_enough_money') {
-      showBanner('Не хватает денег на ставку', 'error');
-      return;
+  // Барабаны срываются на ручке, итог догоняет: sm.spin ждёт цель от этого промиса,
+  // а не наоборот. null — запрос сорвался, барабаны лягут на случайные символы.
+  // applyUser намеренно после спина: счёт с призом, показанный до остановки
+  // барабанов, выдал бы итог раньше пейлайна.
+  let payload = null;
+  let match = null;
+  let failure = null;
+  const want = requestSpin().then((p) => {
+    if (p.error === 'not_enough_money') {
+      failure = { message: 'Не хватает денег на ставку' };
+      return null;
     }
+    payload = p;
+    match = matchMoment(p.reels);
+    return p.reels.map((i) => REEL_SYMBOL_MAP[i]);
+  }, (error) => {
+    console.error('[gamba] спин не удался', error);
+    failure = {
+      message: error?.detail?.code === 'not_enough_money'
+        ? 'Не хватает денег на ставку'
+        : (error.message || 'Ошибка соединения'),
+    };
+    return null;
+  });
 
-    // Снимок строго до applyUser: иначе цифрам не от чего начинать бег.
-    // База уже урезана на ставку: приз на кружке стартует от списанного числа,
-    // иначе наградная вспышка вернула бы стейк на плашку на пару кадров.
-    const before = counterSnapshot();
-    accrualBase = BET_DEDUCT.ENABLED ? { ...before, money: before.money - staked } : before;
-    applyUser(payload.user);
-    applyStats(payload.user);
-
-    // Итог известен до анимации: барабаны лишь показывают серверный спин.
-    const match = matchMoment(payload.reels);
-    let leverVoice = null;
-    await sceneState.sm.spin(payload.reels.map((i) => REEL_SYMBOL_MAP[i]), {
+  let leverVoice = null;
+  let roll = null;
+  try {
+    await sceneState.sm.spin(want, {
       onLeverEnd: RESULT_CAM_EARLY ? () => sceneState.goToReels() : null,
       // Звук на касании рукояти: раньше — опередил бы движение.
       onLeverPull: LEVER_SOUND ? () => { leverVoice = playSound(LEVER_SOUND); } : null,
@@ -293,14 +307,16 @@ export async function spin() {
           leverVoice.fadeOut(LEVER_SOUND_SYNC.LEAD_S, LEVER_SOUND_SYNC.FADE_S);
         }
         if (!REEL_SOUND.ENABLED || !REEL_SOUND.ROLL) return;
-        const roll = playSound(REEL_SOUND.ROLL);
-        // Гул обрывается вместе с последним барабаном, а не с концом файла: окно собрано
-        // из тех же констант, что крутят стрелки, и следует за ними при любой правке темпа.
-        if (roll && REEL_ROLL_SYNC.ENABLED) {
-          const land = (sceneState.sm.reels.length - 1) * REEL_STOP_STAGGER
-            + SPIN_DURATION + REEL_ROLL_SYNC.TAIL_S;
-          roll.fadeOut(Math.max(0, land - REEL_ROLL_SYNC.FADE_S), REEL_ROLL_SYNC.FADE_S);
-        }
+        roll = playSound(REEL_SOUND.ROLL);
+      },
+      // Гул обрывается вместе с последним барабаном, а не с концом файла: окно собрано
+      // из тех же констант, что крутят стрелки, но считается от старта расстановки —
+      // между срывом и расстановкой теперь живёт время ответа сервера.
+      onStopStart: () => {
+        if (!roll || !REEL_ROLL_SYNC.ENABLED) return;
+        const land = (sceneState.sm.reels.length - 1) * REEL_STOP_STAGGER
+          + SPIN_DURATION + REEL_ROLL_SYNC.TAIL_S;
+        roll.fadeOut(Math.max(0, land - REEL_ROLL_SYNC.FADE_S), REEL_ROLL_SYNC.FADE_S);
       },
       // Кадр, где барабан встал: удар снимается на REEL_LAND_LEAD_S раньше, чтобы его
       // вершина (внутри банки она не в нуле) пришлась ровно на останов.
@@ -312,7 +328,8 @@ export async function spin() {
         });
       },
       onReelStop: (i) => {
-        if (i !== match.last) return;
+        // У сорванного спина итога нет: случайные символы нечем подсветить.
+        if (!match || i !== match.last) return;
         sceneState.shakeScreen(match.group.length);
         sceneState.flashScreen(match.group.length);
         ui()?.setReelHighlight(match.group);
@@ -320,6 +337,15 @@ export async function spin() {
         ui()?.showFlash(TICKER_WIN_TEXT);
       },
     });
+
+    if (failure) {
+      showBanner(failure.message, 'error');
+      return;
+    }
+
+    applyUser(payload.user);
+    applyStats(payload.user);
+
     await sceneState.presentResult(prizeCounts(payload), {
       matches: match.group.length,
       jackpot: !!(payload.is_jackpot || payload.is_major_win),
@@ -330,10 +356,7 @@ export async function spin() {
     showResult(payload);
   } catch (error) {
     console.error('[gamba] спин не удался', error);
-    const message = error?.detail?.code === 'not_enough_money'
-      ? 'Не хватает денег на ставку'
-      : (error.message || 'Ошибка соединения');
-    showBanner(message, 'error');
+    showBanner(error?.message || 'Ошибка соединения', 'error');
   } finally {
     // Плашки обязаны соответствовать счёту даже при сорванной анимации.
     renderCounters();

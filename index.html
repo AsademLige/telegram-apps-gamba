@@ -25,6 +25,7 @@
     href="https://fonts.googleapis.com/css2?family=Handjet:wght,ELSH@100..900,2&family=Press+Start+2P&family=Marck+Script&family=Caveat:wght@400..700&display=swap"
     rel="stylesheet">
   <link rel="stylesheet" href="styles/style.css">
+  <link rel="stylesheet" href="styles/loading.css">
 </head>
 
 <body>
@@ -34,9 +35,13 @@
   <div id="grain"></div>
 
   <div id="loading">
-    <div id="loading-text">Автомат прогревается…</div>
-    <div id="loading-bar-wrap">
-      <div id="loading-bar"></div>
+    <div class="loading-header">
+      <div class="loading-title">TRASH LOTO</div>
+      <div class="loading-subtitle" id="loading-status">автомат прогревается</div>
+    </div>
+    <div class="loading-progress" id="loading-progress">
+      <div class="loading-progress-fill"></div>
+      <div class="loading-progress-text">ЗАГРУЗКА</div>
     </div>
   </div>
 

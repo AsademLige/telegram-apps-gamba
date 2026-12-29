@@ -13,6 +13,11 @@ export const TUNE = {
   SPIN_TURNS: 3,               // полных оборотов до остановки
   SPIN_DURATION: 1.5,          // прокрутка одного барабана, с
   REEL_STOP_STAGGER: 0.45,     // задержка старта следующего барабана, с
+  // Отложенный итог: спин срывается сразу и наматывает оборот за столько секунд,
+  // пока не придёт цель (ответ сервера). false — барабаны ждут итог на месте,
+  // как до отложенного режима.
+  SPIN_LOOP_ENABLED: true,
+  SPIN_LOOP_TURN_S: 0.35,      // секунд на оборот холостой прокрутки
   SPIN_EASE: (t) => 1 - Math.pow(1 - t, 4),
   // Перелёт итог не меняет: на пейлайне стоит ровно заказанный символ.
   REEL_INERTIA_ENABLED: true,
@@ -71,6 +76,10 @@ const smooth01 = (t) => {
   const x = Math.min(1, Math.max(0, t));
   return x * x * (3 - 2 * x);
 };
+
+// Ровный ход холостой прокрутки: без разгона и торможения, иначе барабан дышит
+// на месте и пауза в ответ сервера читается как подтормаживание страницы.
+const linear01 = (t) => t;
 
 // Выбор texel'ей карты по UV: бокс глушит только красное гнездо, не пачкая крышу.
 function makeMapSampler(map) {
@@ -309,16 +318,47 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
     for (let i = anims.length - 1; i >= 0; i--) if (anims[i].taunt) anims.splice(i, 1);
   };
 
-  function spin(slots, { duration = cfg.SPIN_DURATION, stagger = cfg.REEL_STOP_STAGGER, onReelStop = null, onReelLand = null, onSpinStart = null, onLeverEnd = null, onLeverPull = null } = {}) {
+  // slots — список колец ИЛИ промис со списком: с промисом барабаны срываются сразу
+  // и наматывают холостой оборот, пока не придёт цель, — запрос перестаёт быть виден
+  // как зависание между ручкой и кручением. null вместо списка (связь сорвалась) —
+  // остановка на случайных символах: пустого итога показать нельзя.
+  function spin(slots, { duration = cfg.SPIN_DURATION, stagger = cfg.REEL_STOP_STAGGER, onReelStop = null, onReelLand = null, onSpinStart = null, onStopStart = null, onLeverEnd = null, onLeverPull = null } = {}) {
     if (busy) return Promise.reject(new Error('spin(): барабаны уже крутятся'));
     busy = true;
     dropTaunts();
     tauntRest = null;
     onLand = onReelLand;
-    const want = slots.map((v) => ((Math.round(v) % 8) + 8) % 8);
+    const normalize = (list) => list.map((v) => ((Math.round(v) % 8) + 8) % 8);
+    const wantP = slots && typeof slots.then === 'function' ? slots : Promise.resolve(normalize(slots || []));
 
-    const runReel = (i) => {
-      const spec = reelAnimSpec(angles[i], want[i], i, duration);
+    // Холостой оборот — цепочка равных анимаций на барабан; снятие с очереди между
+    // оборотами и есть точка, где живой барабан переходит к расстановке.
+    let looping = false;
+    const loops = new Array(reels.length).fill(null);
+    const loopReel = (i) => {
+      if (!looping) return;
+      const from = angles[i];
+      const anim = {
+        t: 0, reel: true, dur: cfg.SPIN_LOOP_TURN_S,
+        from, to: from + 360, ease: linear01,
+        set: (d) => { angles[i] = d; },
+      };
+      loops[i] = anim;
+      finished(anim, anim.dur * cfg.ANIM_DEADLINE_FACTOR)
+        .then(() => { loops[i] = null; loopReel(i); });
+    };
+    const stopLoops = () => {
+      looping = false;
+      for (let i = 0; i < loops.length; i++) {
+        if (!loops[i]) continue;
+        const j = anims.indexOf(loops[i]);
+        if (j >= 0) anims.splice(j, 1);
+        loops[i] = null;
+      }
+    };
+
+    const runReel = (i, slot) => {
+      const spec = reelAnimSpec(angles[i], slot, i, duration);
       const anim = {
         t: 0, reel: true, dur: spec.dur, keys: spec.keys, idx: i,
         land: Math.max(0, duration - cfg.REEL_LAND_LEAD_S),
@@ -338,12 +378,21 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
       }
       // Ручка отпущена — камера едет к окну, не дожидаясь трёх барабанов.
       if (onLeverEnd) onLeverEnd();
+      // Первый оборот — тот же кадр, где раньше срывался барабан 0: отсюда считаются
+      // и списание ставки, и старт гула.
+      if (onSpinStart) onSpinStart();
+      if (cfg.SPIN_LOOP_ENABLED) {
+        looping = true;
+        reels.forEach((_, i) => loopReel(i));
+      }
+      const raw = await wantP;
+      const want = raw && raw.length ? normalize(raw) : reels.map(() => Math.floor(Math.random() * 8));
+      stopLoops();
+      // Расстановка началась: окно гула считается отсюда, а не от срыва, — между
+      // ними теперь живёт время ответа сервера.
+      if (onStopStart) onStopStart();
       await Promise.all(reels.map((_, i) =>
-        new Promise((res) => setTimeout(() => {
-          // Первый барабан срывается с места — отсюда считается и окно гула, и конец рычага.
-          if (i === 0 && onSpinStart) onSpinStart();
-          res(runReel(i));
-        }, i * stagger * 1000))));
+        new Promise((res) => setTimeout(() => res(runReel(i, want[i])), i * stagger * 1000))));
       onLand = null;
       busy = false;
       return want;

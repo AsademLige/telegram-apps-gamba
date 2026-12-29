@@ -1,4 +1,5 @@
 import { SOUND_ENABLED, SOUND_MASTER, SOUND_MAX_VOICES, SOUNDS, SOUND_UI } from './config.js';
+import { settleAsset, streamBytes } from './loader.js';
 
 // AudioContext создаётся по первому требованию и обязательно в жесте: WebView рождает его suspended и не отпускает до касания.
 
@@ -125,11 +126,15 @@ function load(file) {
   const cached = buffers.get(file);
   if (cached) return cached;
   const c = ensureCtx();
-  if (!c) return Promise.reject(new Error('нет AudioContext'));
+  if (!c) {
+    // Качать нечем: плановую долю закрываем сразу, иначе её вес навсегда висел бы в знаменателе.
+    settleAsset(file);
+    return Promise.reject(new Error('нет AudioContext'));
+  }
   const p = fetch(file)
     .then((r) => {
       if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
-      return r.arrayBuffer();
+      return streamBytes(file, r);
     })
     .then((raw) => new Promise((res, rej) => {
       // Старый Safari знает только колбэчную форму decodeAudioData.
@@ -139,7 +144,10 @@ function load(file) {
     }));
   buffers.set(file, p);
   // Ошибка не должна запирать файл навсегда: следующая попытка качает заново.
-  p.catch(() => buffers.delete(file));
+  p.catch(() => {
+    settleAsset(file);
+    buffers.delete(file);
+  });
   return p;
 }
 
