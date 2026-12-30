@@ -193,10 +193,18 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {} }
 
   let envTex = null;
   if (cfg.ENVIRONMENT && renderer) {
+    // Куб PMREM — half-float цель: при дефиците видеопамяти на телефоне её аллокация
+    // падает первой. Без отражений стекло и хром тускнеют, но игра живёт; то же
+    // исключение наружу убило бы запуск целиком.
     const pmrem = new THREE.PMREMGenerator(renderer);
-    envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
-    scene.environmentIntensity = cfg.ENV_INTENSITY;
+    try {
+      envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environment = envTex;
+      scene.environmentIntensity = cfg.ENV_INTENSITY;
+    } catch (error) {
+      console.error('[gamba] окружение не поднялось, металл и стекло идут без отражений', error);
+      envTex = null;
+    }
     pmrem.dispose();
   }
 
@@ -476,7 +484,11 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {} }
     isSpinning: () => busy,
     setNodeVisible(name, on) { if (nodes[name]) nodes[name].visible = on; },
     dispose() {
-      if (envTex) { scene.environment = null; envTex.dispose(); }
+      // Окружение принадлежит сцене: столы ставят своё, снимать чужое нельзя.
+      if (envTex) {
+        if (scene.environment === envTex) scene.environment = null;
+        envTex.dispose();
+      }
       group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
       if (group.parent) group.parent.remove(group);
     },

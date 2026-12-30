@@ -26,7 +26,7 @@ const MIN_DURATION_MS = 1200;
 // Побайтовые размеры из папки assets: только веса в знаменателе. Точный объём
 // ответа берётся из Content-Length, когда браузер его сообщает.
 const BYTES = {
-  './assets/slot.glb': 4624980,
+  './assets/slot.glb': 2609182,
   './assets/pool_table.glb': 1694108,
   './assets/dice.glb': 478112,
   './assets/card.glb': 368312,
@@ -169,7 +169,7 @@ export async function streamBytes(url, res) {
   const reader = res.body.getReader();
   const parts = [];
   let loaded = 0;
-  for (;;) {
+  for (; ;) {
     const step = await reader.read();
     if (step.done) break;
     parts.push(step.value);
@@ -230,15 +230,6 @@ export function settleAsset(url) {
 
 const loaderState = { current: 0, target: 0, raf: 0, startTime: 0 };
 const trace = [];
-
-// Столы делят файлы: «21» берёт те же glb, что и кости (стол, карты, горстка).
-// THREE.Cache.enabled заклеил бы память сырыми байтами всех моделей до конца
-// сессии, поэтому держим в кэше только плановые дубли — файлы с двумя и более
-// скачиваниями. Переопределять window.fetch нельзя: FileLoader three передаёт
-// ему Request, у которого url уже абсолютный и не сходится с ключами плана,
-// а снятая с тела копия испортится, если loader отпустит поток до конца.
-// Дубли обходят сеть внутри патча GLTFLoader: байты один раз проходят
-// streamBytes, повторные загрузки получают тот же ArrayBuffer в parse.
 const cacheable = new Set();
 queues.forEach((q, url) => { if (q.length >= 2) cacheable.add(url); });
 const bytesCache = new Map();

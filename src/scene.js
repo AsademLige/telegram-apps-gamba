@@ -29,7 +29,7 @@ import {
   GLASS_GLINT_ENABLED, GLASS_GLINT_OPACITY, GLASS_GLINT_ANGLE_DEG, GLASS_GLINT_DRIFT, GLASS_GLINT_INSET, GLASS_GLINT_BANDS,
   DICE_ENABLED, DICE_URL, DICE_ALT, DICE_TABLE_URL, DICE_TABLE_FIT, DICE_TABLE_ENV_INTENSITY, DICE_TABLE_BAG_DIM, DICE_TABLE_BAG_NODES, DICE_TABLE_FELT, DICE_FELT_SHADE, DICE_FIT_EXCLUDE_NODES, DICE_STAGE_POS, DICE_PIVOT, DICE_TURN_TIME,
   MODE_FADE_ENABLED, MODE_FADE_TIME, MODE_FADE_DARK, MODE_FADE_LAG,
-  PRIME_DICE_ENABLED, PRIME_DICE_DT,
+  PRIME_DICE_ENABLED, PRIME_DICE_DT, MOBILE_QUALITY, BOOT_FADE_SNAP,
   DICE_FIT_CROP, DICE_FIT_BOTTOM_CLEARANCE, DICE_FIT_BOTTOM_CLEARANCE_CARDS, DICE_KEY_LIGHT_INTENSITY, DICE_KEY_LIGHT_DIR,
   DICE_SPOT_ENABLED, DICE_SPOT, DICE_HEMI_INTENSITY,
   DICE_FACE_CAMERA, DICE_STAGE_YAW_DEG, DICE_COIN_STREAM, DICE_TICKET_STREAM, DICE_REDROP,
@@ -63,6 +63,11 @@ import {
   CHROMATIC,
 } from './config.js';
 import { unlockAudio, preloadSounds, playSound } from './sound.js';
+import { DEBUG_MODE, IS_MOBILE } from './context.js';
+
+// Мобильная ветка сразу при импорте: три решения ниже (потолок DPR, мультисэмпл
+// поста, прогрев чужого зала) читаются только из неё, иначе константы разъедутся.
+const MOBILE_BRANCH = MOBILE_QUALITY.ENABLED && IS_MOBILE;
 
 export const sceneState = { sm: null, ui: null, ready: false, fit: null, fitDist: 0, mode: 'slot', dealers: { dice: null, bj: null } };
 
@@ -132,7 +137,7 @@ function buildFit(objects, excludeBelowY = FIT_EXCLUDE_BELOW_Y, skipNames = null
     d[i] = v.dot(dir);
   }
 
-// Центр кадра — только корпус: узлы из FIT_CENTER_IGNORE в середину не входят, иначе рычаг утягивает кадр.
+  // Центр кадра — только корпус: узлы из FIT_CENTER_IGNORE в середину не входят, иначе рычаг утягивает кадр.
   const offsetX = Number.isFinite(cLo)
     ? (cLo + cHi) / 2 - center.dot(xAxis)
     : (() => {
@@ -239,6 +244,19 @@ function refreshPoses() {
   };
 }
 
+// Свет доезжает до цели сразу: полупогашенный автомат без перехода — неверное состояние.
+// Тот же скачок нужен на старте: рампа оставила бы чужие залы видимыми на ~16 кадров,
+// а за эти кадры их текстуры уже лежат в GPU и не освобождаются ничем, кроме dispose.
+function snapStageFade() {
+  const tgt = fadeTargets();
+  if (!MODE_ORDER.some((key) => fade[key] !== tgt[key])) return;
+  for (const key of MODE_ORDER) fade[key] = tgt[key];
+  for (const key of SIDE_STAGES) {
+    if (fade[key] <= 0 && stageGroups[key]) stageGroups[key].visible = false;
+  }
+  applyStageFade();
+}
+
 function fitCameraToModel() {
   refreshPoses();
   const pose = sceneState.poses && (sceneState.poses[sceneState.mode] || sceneState.poses.slot);
@@ -256,15 +274,7 @@ function fitCameraToModel() {
   camera.lookAt(pose.target);
   camTarget.copy(pose.target);
   sceneState.fitDist = pose.dist;
-  // Свет доезжает до цели сразу: полупогашенный автомат без перехода — неверное состояние.
-  const tgt = fadeTargets();
-  if (MODE_ORDER.some((key) => fade[key] !== tgt[key])) {
-    for (const key of MODE_ORDER) fade[key] = tgt[key];
-    for (const key of SIDE_STAGES) {
-      if (fade[key] <= 0 && stageGroups[key]) stageGroups[key].visible = false;
-    }
-    applyStageFade();
-  }
+  snapStageFade();
 }
 const turnPivot = new THREE.Vector3(...DICE_PIVOT);
 const turn = { active: false, t0: 0, from: null, to: null, fromTarget: null, toTarget: null, onDone: null };
@@ -1119,7 +1129,6 @@ function applyGlassShine(sm) {
   };
 }
 
-// Прозрачные материалы исключены из теней: аддитивный блик лёг бы тёмным пятном на тень корпуса.
 function setupShadows(sm, key) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1128,7 +1137,6 @@ function setupShadows(sm, key) {
   key.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
   key.shadow.radius = SHADOW_SOFTNESS;
   key.shadow.bias = -0.0004;
-  // normalBias спасает сетку скана от самозатенения: биас по глубине оставляет просветы на фасках.
   key.shadow.normalBias = SHADOW_NORMAL_BIAS;
   const cam = key.shadow.camera;
   cam.near = 0.2;
@@ -1150,6 +1158,57 @@ function setupShadows(sm, key) {
 // Замер: первый кадр в костях шёл 337 мс против 5 мс соседних — программы материалов собираются лениво, на первом видимом кадре.
 // Прогреваются оба расклада света: renderer.compile собирает лампы по видимости, а со снятым лотком их меньше.
 // Кадр берётся из габарита лотка, а не из позы режима: на фоновой вкладке с нулевым размером окна она пустая.
+// ?debug=1: на телефоне консоли нет, поэтому счётчики выводятся на экран. gl.getError
+// читается после кадра и очищается самим чтением — это единственный способ увидеть
+// молчаливый OUT_OF_MEMORY, который три.js не проверяет ни в одном месте.
+function memProbe() {
+  const gl = renderer.getContext();
+  const info = renderer.info;
+  return {
+    textures: info.memory.textures,
+    geometries: info.memory.geometries,
+    programs: (info.programs || []).length,
+    calls: info.render.calls,
+    lost: gl.isContextLost(),
+    err: gl.getError(),
+    maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    maxRb: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+    dpr: renderer.getPixelRatio(),
+    size: `${renderer.domElement.width}x${renderer.domElement.height}`,
+    env: scene.environment ? Number(scene.environmentIntensity.toFixed(2)) : null,
+    stages: MODE_ORDER.map((key) => {
+      const g = stageGroups[key];
+      return `${key}${g && g.visible ? '·' : '×'}${fade[key].toFixed(2)}`;
+    }).join(' '),
+  };
+}
+
+function mountMemProbe() {
+  window.__gambaMem = memProbe;
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:8px;top:70px;z-index:99;font:11px/1.45 ui-monospace,SFMono-Regular,monospace;'
+    + 'color:#ffd75e;background:rgba(0,0,0,.62);padding:6px 8px;white-space:pre;border-radius:4px';
+  document.body.appendChild(box);
+  // Тап по плашке перезагружает в GPU карты корпуса: чёрный участок ожил — значит
+  // аллокация не удала под давлением памяти; остался — карта битая или материал слепой.
+  box.addEventListener('click', () => {
+    const mat = sceneState.sm && sceneState.sm.nodes.Lever && sceneState.sm.nodes.Lever.material;
+    if (!mat) return;
+    for (const t of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap]) {
+      if (t) t.needsUpdate = true;
+    }
+    box.dataset.retried = String(Date.now());
+  });
+  setInterval(() => {
+    const p = memProbe();
+    box.textContent = `tex ${p.textures} geo ${p.geometries} prog ${p.programs} draw ${p.calls}\n`
+      + `dpr ${p.dpr} кадр ${p.size} maxTex ${p.maxTex} maxRb ${p.maxRb}\n`
+      + `env ${p.env === null ? 'НЕТ' : p.env} залы ${p.stages}\n`
+      + `lost ${p.lost ? 'ДА' : 'нет'} glError ${p.err}`
+      + (p.err === 1285 ? ' ← НЕ ХВАТИЛО ПАМЯТИ' : p.err ? ' ← ОТКАЗ ДРАЙВЕРА' : '');
+  }, 1000);
+}
+
 function primeDiceStage() {
   const dm = sceneState.dm;
   const fit = sceneState.diceFit;
@@ -1191,8 +1250,10 @@ function primeDiceStage() {
 export async function initScene() {
   const wrap = document.getElementById('scene-wrap');
 
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  // Мультисэмпл канвы нужен только когда сцена пишется прямо в неё: под постпроходом
+  // геометрия уходит в собственную цель, и на канве остаётся полноэкранный квад.
+  renderer = new THREE.WebGLRenderer({ antialias: !CHROMATIC.ENABLED, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, MOBILE_BRANCH ? MOBILE_QUALITY.PIXEL_RATIO : 2));
   renderer.setSize(innerWidth, innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1205,7 +1266,10 @@ export async function initScene() {
   let renderFrame = () => renderer.render(scene, camera);
   if (CHROMATIC.ENABLED) {
     try {
-      sceneState.chromatic = createChromaticAberration({ renderer, cfg: CHROMATIC });
+      sceneState.chromatic = createChromaticAberration({
+        renderer,
+        cfg: MOBILE_BRANCH ? { ...CHROMATIC, SAMPLES: MOBILE_QUALITY.CHROMATIC_SAMPLES } : CHROMATIC,
+      });
       renderFrame = () => sceneState.chromatic.render(scene, camera);
     } catch (error) {
       console.error('[gamba] хромическая аберрация не поднялась, кадр идёт без неё', error);
@@ -1641,8 +1705,12 @@ export async function initScene() {
   };
 
   const clock = new THREE.Clock();
+  if (BOOT_FADE_SNAP) snapStageFade();
+  if (DEBUG_MODE) mountMemProbe();
   // Прогрев до запуска цикла отрисовки: свои кадры он рисует вручную.
-  if (PRIME_DICE_ENABLED) {
+  // На телефоне он платит видеопамятью всего второго зала, и это дороже hitch-а
+  // при первом переключении.
+  if (PRIME_DICE_ENABLED && (!MOBILE_BRANCH || MOBILE_QUALITY.PRIME_OTHER_STAGES)) {
     try {
       primeDiceStage();
     } catch (error) {
