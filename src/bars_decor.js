@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { createGltfLoader } from './loader.js';
 
 // Слиток нормализуется по габариту, а не по узлу: в glb брусок лежит вдоль z, и любая
 // правка модели меняет только LEN/YAW_DEG в конфиге, а не числа в коде.
@@ -15,12 +14,8 @@ function barSource(node, box) {
 }
 
 async function loadBar(url, nodeName) {
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+  const loader = createGltfLoader();
   const gltf = await loader.loadAsync(url);
-  draco.dispose();
   const node = gltf.scene.getObjectByName(nodeName);
   if (!node) throw new Error(`${url}: не найден узел ${nodeName}`);
   gltf.scene.updateMatrixWorld(true);

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { createGltfLoader } from './loader.js';
 
 // Тень — отдельный узел в масштабе лотка: в группе она уехала бы вместе с её множителем SPAN.
 // Экспортируется: декор угла «21» садится на сукно тем же пятном, и второй реализации
@@ -48,13 +47,9 @@ export function buildShadow(cfg) {
 }
 
 // Нормализация через обёртку: запись в position узла pile стёрла бы его сдвиг из редактора.
-export async function createChipsDecor({ cfg, renderer, modelUrl, dracoPath }) {
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+export async function createChipsDecor({ cfg, renderer, modelUrl }) {
+  const loader = createGltfLoader();
   const gltf = await loader.loadAsync(modelUrl);
-  draco.dispose();
 
   const pile = gltf.scene.getObjectByName(cfg.NODE);
   if (!pile) throw new Error(`${modelUrl}: не найден узел ${cfg.NODE}`);

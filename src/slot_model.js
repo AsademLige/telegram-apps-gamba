@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { createGltfLoader } from './loader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // В GLB нет анимаций: вся моторика (рычаг, прокрутка, стаггер) считается здесь.
@@ -148,15 +147,11 @@ function trimBakedFloor(nodes, yCut) {  const body = nodes.texture_pbr_v128;
   geo.computeBoundingSphere();
 }
 
-export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, dracoPath }) {
+export async function createSlotMachine({ renderer, scene, modelUrl, tune = {} }) {
   const cfg = { ...TUNE, ...tune };
 
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+  const loader = createGltfLoader();
   const gltf = await loader.loadAsync(modelUrl);
-  draco.dispose();
 
   const group = gltf.scene;
   const nodes = {};
@@ -332,7 +327,9 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
     const wantP = slots && typeof slots.then === 'function' ? slots : Promise.resolve(normalize(slots || []));
 
     // Холостой оборот — цепочка равных анимаций на барабан; снятие с очереди между
-    // оборотами и есть точка, где живой барабан переходит к расстановке.
+    // оборотами и есть точка, где живой барабан переходит к расстановке. Снимают
+    // барабаны поодиночке: общее рубило на всех вешало второй и третий на 0.45 и
+    // 0.9 с стаггера на том угле, где их застал итог, — залипание перед докруткой.
     let looping = false;
     const loops = new Array(reels.length).fill(null);
     const loopReel = (i) => {
@@ -345,19 +342,26 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
       };
       loops[i] = anim;
       finished(anim, anim.dur * cfg.ANIM_DEADLINE_FACTOR)
-        .then(() => { loops[i] = null; loopReel(i); });
+        // Метка cut обязательна: у снятого барабана wall-clock дедлайн живёт ещё пол-оборота
+        // и на своём сроке возобновляет цепочку — остановленный барабан снова разгонялся.
+        .then(() => { if (anim.cut) return; loops[i] = null; loopReel(i); });
+    };
+    const cutLoop = (i) => {
+      if (!loops[i]) return;
+      loops[i].cut = true;
+      const j = anims.indexOf(loops[i]);
+      if (j >= 0) anims.splice(j, 1);
+      loops[i] = null;
     };
     const stopLoops = () => {
       looping = false;
-      for (let i = 0; i < loops.length; i++) {
-        if (!loops[i]) continue;
-        const j = anims.indexOf(loops[i]);
-        if (j >= 0) anims.splice(j, 1);
-        loops[i] = null;
-      }
+      for (let i = 0; i < loops.length; i++) cutLoop(i);
     };
 
+    // Снятие со холостого хода — в кадр старта расстановки своего барабана: до него
+    // барабан крутится, а не висит на случайном угле до своей очереди.
     const runReel = (i, slot) => {
+      cutLoop(i);
       const spec = reelAnimSpec(angles[i], slot, i, duration);
       const anim = {
         t: 0, reel: true, dur: spec.dur, keys: spec.keys, idx: i,
@@ -387,12 +391,15 @@ export async function createSlotMachine({ renderer, scene, modelUrl, tune = {}, 
       }
       const raw = await wantP;
       const want = raw && raw.length ? normalize(raw) : reels.map(() => Math.floor(Math.random() * 8));
-      stopLoops();
+      // Холостой ход здесь не выключается: барабан, отмотавший оборот до своей очереди,
+      // встал бы на чужом символе и докрутился только через стаггер — то самое залипание.
+      // Снимает каждый свой оборот в кадре своего runReel, а страховка — в stopLoops ниже.
       // Расстановка началась: окно гула считается отсюда, а не от срыва, — между
       // ними теперь живёт время ответа сервера.
       if (onStopStart) onStopStart();
       await Promise.all(reels.map((_, i) =>
         new Promise((res) => setTimeout(() => res(runReel(i, want[i])), i * stagger * 1000))));
+      stopLoops();
       onLand = null;
       busy = false;
       return want;

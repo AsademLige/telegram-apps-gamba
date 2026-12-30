@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { createGltfLoader } from './loader.js';
 import { buildTable } from './table_model.js';
 import { buildBJProps } from './bj_props.js';
 import { buildBJMarkers } from './bj_layout.js';
@@ -58,11 +57,8 @@ function bakeFaces(cfg) {
   return { canvas: sheet, tiles };
 }
 
-export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, markersCfg, renderer, dracoPath }) {
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, markersCfg, renderer }) {
+  const loader = createGltfLoader();
   // Гарнитура ждётся рядом с моделями: холст печатает только загруженным начертанием.
   const glyphs = `${cardsCfg.RANKS.join('')} ${Object.values(cardsCfg.SUITS).join('')} ${chipsCfg.BETS.join('')}`;
   const fontReady = ensureLabelFont(cardsCfg.LABEL, glyphs);
@@ -79,7 +75,6 @@ export async function createBJStage({ cardsCfg, chipsCfg, tableCfg, propsCfg, ma
       ? loader.loadAsync(propsCfg.COINS.URL).catch(() => null) : null,
   ]);
   await fontReady;
-  draco.dispose();
   const [gltf, tableGltf, chipsGltf, revolverGltf, coinsGltf] = loaded;
 
   const proto = gltf.scene;

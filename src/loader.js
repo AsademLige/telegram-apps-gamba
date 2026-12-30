@@ -1,10 +1,11 @@
 // Полоска загрузки как в «охоте», но цель её держат не вехи, а принятые байты.
 // План скачиваний собран из config: какой файл грузится сколько раз и сколько весит.
 // Знаменатель известен до первого запроса, поэтому полоска едет ровно, а не
-// замирает на три вехи посреди минутной череды glb/webp/wav.
+// замирает на три вехи посреди минутной череды glb, webp и аудио.
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { DEBUG_MODE } from './context.js';
 import {
   BARS_DECOR, BJ_CARDS, BJ_CHIPS, BJ_COIN_STREAM, BJ_ENABLED, BJ_PROPS, BJ_TABLE,
@@ -47,14 +48,14 @@ const BYTES = {
   './assets/dealer_kick_dance_volume.webp': 236618,
   './assets/dealer_mock_laugh.webp': 274578,
   './assets/dealer_mock_laugh_volume.webp': 269768,
-  './assets/slot_start.wav': 485936,
-  './assets/reels_roll.wav': 458684,
-  './assets/win_coins.wav': 370484,
-  './assets/dice_coins.wav': 149984,
-  './assets/dice_fall.wav': 51116,
-  './assets/slot_hit.wav': 43278,
-  './assets/reels_set.wav': 30738,
-  './assets/card_deal.wav': 30536,
+  './assets/slot_start.m4a': 31853,
+  './assets/reels_roll.m4a': 47436,
+  './assets/win_coins.m4a': 37278,
+  './assets/dice_coins.m4a': 16606,
+  './assets/dice_fall.m4a': 9238,
+  './assets/slot_hit.m4a': 7967,
+  './assets/reels_set.m4a': 6955,
+  './assets/card_deal.m4a': 7430,
   './assets/bet_button.mp3': 6895,
   './assets/choice_deal.mp3': 5227,
   './assets/make_deal.mp3': 6481,
@@ -229,6 +230,35 @@ export function settleAsset(url) {
 
 const loaderState = { current: 0, target: 0, raf: 0, startTime: 0 };
 const trace = [];
+
+// Столы делят файлы: «21» берёт те же glb, что и кости (стол, карты, горстка).
+// THREE.Cache.enabled заклеил бы память сырыми байтами всех моделей до конца
+// сессии, поэтому держим в кэше только плановые дубли — файлы с двумя и более
+// скачиваниями. Переопределять window.fetch нельзя: FileLoader three передаёт
+// ему Request, у которого url уже абсолютный и не сходится с ключами плана,
+// а снятая с тела копия испортится, если loader отпустит поток до конца.
+// Дубли обходят сеть внутри патча GLTFLoader: байты один раз проходят
+// streamBytes, повторные загрузки получают тот же ArrayBuffer в parse.
+const cacheable = new Set();
+queues.forEach((q, url) => { if (q.length >= 2) cacheable.add(url); });
+const bytesCache = new Map();
+
+function sharedBytes(url) {
+  const hit = bytesCache.get(url);
+  // cached=false: качаем сейчас — streamBytes сам доведёт первую долю до конца.
+  // cached=true: байты уже в памяти — свою долю доводит вызвавший после parse.
+  if (hit) return { bytes: hit, cached: true };
+  const first = fetch(url).then((res) => {
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+    return streamBytes(url, res);
+  }).catch((error) => {
+    // Сорванная загрузка не должна отравлять кэш: следующий пройдёт в сеть заново.
+    bytesCache.delete(url);
+    throw error;
+  });
+  bytesCache.set(url, first);
+  return { bytes: first, cached: false };
+}
 let settled100 = false;
 let resolveDone = null;
 const doneP = new Promise((res) => { resolveDone = res; });
@@ -283,9 +313,27 @@ export function finishLoading() {
 // GLTFLoader принимает onProgress третьим аргументом, и loadAsync его пробрасывает:
 // одного места на прототипе хватает на все модели. Текстуры идут мимо него — для них
 // есть loadTextureBytes, потому что ImageLoader качает тегом <img> без прогресса.
+// Дубли плана не попадают даже в FileLoader: parse самодостаточного glb нужен только
+// путь к папке модели — тот же extractUrlBase, что считает и оригинальный load.
 {
   const original = GLTFLoader.prototype.load;
   GLTFLoader.prototype.load = function (url, onLoad, onProgress, onError) {
+    if (cacheable.has(url)) {
+      const fail = (error) => {
+        settleAsset(url);
+        if (onError) onError(error);
+        else console.error(error);
+      };
+      const share = sharedBytes(url);
+      share.bytes.then((buf) => {
+        // Первая доля уже закрыта streamBytes; для повторной доли сеть молчала — закрываем здесь.
+        if (share.cached) settleAsset(url);
+        this.parse(buf, url.slice(0, url.lastIndexOf('/') + 1), (result) => {
+          if (onLoad) onLoad(result);
+        }, fail);
+      }, fail);
+      return;
+    }
     return original.call(this, url,
       (result) => {
         settleAsset(url);
@@ -300,6 +348,22 @@ export function finishLoading() {
         if (onError) return onError(error);
       });
   };
+}
+
+// Каждый glb сжат draco, и семь модулей заводили под это свой DRACOLoader.
+// Three кэширует скачанную библиотеку только внутри одного экземпляра, поэтому
+// каждый стол тянул 58-килобайтную обёртку заново; общий декодер платит один раз
+// за сессию. Пул воркеров после этого живёт до выгрузки страницы.
+// Путь от адреса страницы, не от файла модуля: собранный бандлом скрипт лежит
+// не в src/, а ассеты всегда рядом с index.html.
+const DRACO_PATH = new URL('assets/draco/', document.baseURI).href;
+let sharedDraco = null;
+export function createGltfLoader() {
+  if (!sharedDraco) sharedDraco = new DRACOLoader();
+  sharedDraco.setDecoderPath(DRACO_PATH);
+  const loader = new GLTFLoader();
+  loader.setDRACOLoader(sharedDraco);
+  return loader;
 }
 
 // ?debug=1: наружу — внутренности полоски, чтобы смотреть план и байты из консоли телефона.

@@ -1676,17 +1676,17 @@ export const SOUND_MASTER = 0.9;
 export const SOUND_MAX_VOICES = 4;
 // VOLUME мерялась по файлу (пик, средняя энергия): суммарный пик ниже клиппинга с учётом SOUND_MASTER. cardDeal и cardFlip подняты на слух — BGM берёт уровни отсюда (предупреждение в music.js).
 export const SOUNDS = {
-  machineHit: { FILE: './assets/slot_hit.wav', VOLUME: 0.2, RATE: 1, ENABLED: true },
-  lever: { FILE: './assets/slot_start.wav', VOLUME: 0.2, RATE: 1, ENABLED: true },
-  coins: { FILE: './assets/win_coins.wav', VOLUME: 0.7, RATE: 1, ENABLED: true },
-  diceCoins: { FILE: './assets/dice_coins.wav', VOLUME: 0.8, RATE: 1, ENABLED: true },
-  diceFall: { FILE: './assets/dice_fall.wav', VOLUME: 0.7, RATE: 1, ENABLED: true },
-  cardDeal: { FILE: './assets/card_deal.wav', VOLUME: 0.3, RATE: 1, ENABLED: true },
-  cardFlip: { FILE: './assets/card_deal.wav', VOLUME: 0.3, RATE: 1.08, ENABLED: true },
+  machineHit: { FILE: './assets/slot_hit.m4a', VOLUME: 0.2, RATE: 1, ENABLED: true },
+  lever: { FILE: './assets/slot_start.m4a', VOLUME: 0.2, RATE: 1, ENABLED: true },
+  coins: { FILE: './assets/win_coins.m4a', VOLUME: 0.7, RATE: 1, ENABLED: true },
+  diceCoins: { FILE: './assets/dice_coins.m4a', VOLUME: 0.8, RATE: 1, ENABLED: true },
+  diceFall: { FILE: './assets/dice_fall.m4a', VOLUME: 0.7, RATE: 1, ENABLED: true },
+  cardDeal: { FILE: './assets/card_deal.m4a', VOLUME: 0.3, RATE: 1, ENABLED: true },
+  cardFlip: { FILE: './assets/card_deal.m4a', VOLUME: 0.3, RATE: 1.08, ENABLED: true },
   betUp: { FILE: './assets/bet_button.mp3', VOLUME: 0.33, RATE: 1, ENABLED: true },
   betDown: { FILE: './assets/bet_button.mp3', VOLUME: 0.35, RATE: 0.86, ENABLED: true },
-  reelsRoll: { FILE: './assets/reels_roll.wav', VOLUME: 0.32, RATE: 1, ENABLED: true },
-  reelsSet: { FILE: './assets/reels_set.wav', VOLUME: 0.28, RATE: 1, ENABLED: true },
+  reelsRoll: { FILE: './assets/reels_roll.m4a', VOLUME: 0.32, RATE: 1, ENABLED: true },
+  reelsSet: { FILE: './assets/reels_set.m4a', VOLUME: 0.28, RATE: 1, ENABLED: true },
   chipChoice: { FILE: './assets/choice_deal.mp3', VOLUME: 0.35, RATE: 1, ENABLED: true },
   betPlaced: { FILE: './assets/make_deal.mp3', VOLUME: 0.40, RATE: 1, ENABLED: true },
 };

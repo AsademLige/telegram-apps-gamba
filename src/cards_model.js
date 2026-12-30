@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { createGltfLoader } from './loader.js';
 import { applyLabel, ensureLabelFont, tileOffset } from './card_label.js';
 
 const easeOut = (p) => 1 - Math.pow(1 - p, 3);
@@ -9,16 +8,12 @@ const easeInOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) 
 // Разброс углов колоды: идеально совмещённая стопка читается пластиной, а «из руки» — колодой.
 const jitter = (k) => Math.sin(k * 12.9898) * 0.05;
 
-export async function createCardsStage({ cfg, renderer, modelUrl, dracoPath, tiles, bet = 0 }) {
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+export async function createCardsStage({ cfg, renderer, modelUrl, tiles, bet = 0 }) {
+  const loader = createGltfLoader();
   // Гарнитура грузится рядом с моделью: ждать её после glb значило бы добавить паузу к заходу за стол.
   const fontReady = ensureLabelFont(cfg.MODE);
   const gltf = await loader.loadAsync(modelUrl);
   await fontReady;
-  draco.dispose();
 
   const proto = gltf.scene;
   if (!proto.getObjectByName(cfg.NODE_FACE)) throw new Error(`card.glb: нет узла лица ${cfg.NODE_FACE}`);

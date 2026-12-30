@@ -1,9 +1,7 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { createDicePhysics, newDieState } from './dice_physics.js';
 import { buildTable } from './table_model.js';
-import { loadTextureBytes } from './loader.js';
+import { createGltfLoader, loadTextureBytes } from './loader.js';
 
 export const TUNE = {
   DICE_GRAVITY: 2.4,
@@ -30,6 +28,15 @@ export const TUNE = {
   DICE_REDROP: {
     ENABLED: true, HEIGHT: 0.46, HEIGHT_JITTER: 0.1, DOWN_SPEED: 1.05,
     SIDE_SPEED: 0.12, SPREAD: 0.02, SPIN: 6, SECOND_DELAY_S: 0.1, PHYSICAL: true, DEADLINE_S: 2.6,
+  },
+  // Тряска в руке: нажатие поднимает кости над сукном и мелкой дрожью мешает их,
+  // пока живёт запрос к серверу. Две частоты на кость разнесены, иначе пара
+  // дрожит как одна плитка. MIN_MS — полный срок жеста: меньше секунды кости в
+  // руке читаются как сбой картинки, а не как задержка ответа, так что бросок
+  // ждут, только если сервер ответил быстрее.
+  DICE_STIR: {
+    ENABLED: true, HOVER: 0.06, RISE_S: 0.12, BOB: 0.008,
+    JITTER: 0.011, WOBBLE: 0.34, FREQ_BOB: 9, FREQ_SHAKE: 34, MIN_MS: 1000,
   },
   DICE_FACE_VALUE: { 'x+': 2, 'x-': 5, 'y+': 6, 'y-': 1, 'z+': 3, 'z-': 4 },
   DICE_ALT: { ENABLED: false, URL: '', INDEX: 1 },
@@ -69,19 +76,15 @@ function faceUpQuat(faceValue, yaw, map) {
   return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw).multiply(q);
 }
 
-export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath }) {
+export async function createDiceStage({ modelUrl, tableUrl, tune = {} }) {
   const cfg = { ...TUNE, ...tune };
   const faceValue = cfg.DICE_FACE_VALUE;
   const valueAxis = {};
   for (const [key, value] of Object.entries(faceValue)) valueAxis[value] = new THREE.Vector3(...FACE_AXES[key]);
 
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
+  const loader = createGltfLoader();
   const gltf = await loader.loadAsync(modelUrl);
   const tableGltf = tableUrl ? await loader.loadAsync(tableUrl) : null;
-  draco.dispose();
 
   let proto = null;
   gltf.scene.traverse((o) => { if (o.isMesh && !proto) proto = o; });
@@ -163,6 +166,14 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
 
   const state = dice.map(() => newDieState());
 
+  // Поза покоя, из которой кость уходит в руку: stir пишет поверх неё смещениями,
+  // а stopStir возвращает кость ровно туда, где её застал запрос.
+  let stirring = false;
+  let stirStart = 0;
+  const stirBase = state.map(() => ({ pos: new THREE.Vector3(), quat: new THREE.Quaternion(), phase: 0 }));
+  const stirEuler = new THREE.Euler();
+  const stirQuat = new THREE.Quaternion();
+
   // Подбор броска и живой показ идут одним шагом: показанное совпадает с посчитанным шаг в шаг.
   const phys = createDicePhysics({ half, tray, cfg, valueAxis });
 
@@ -174,6 +185,7 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
   };
 
   function restPose() {
+    stirring = false;
     const poses = [[5, -0.08, 0.05, 0.5], [2, 0.09, -0.05, -0.8]];
     state.forEach((s, i) => {
       const [value, x, z, yaw] = poses[i];
@@ -196,6 +208,60 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
   let deadline = 0;
   // Кому сообщить о первом касании сукна: стук обязан прийтись на касание, а не на бросок.
   let onLand = null;
+
+  // Тряска — кинематика, а не физика: кости летят по синусам вокруг позы покоя,
+  // тело ни с чем не сталкивается и в подбор броска не входит. Физика начнётся
+  // позже, с toss, от стартовых условий найденного броска — как будто тряски не было.
+  function stir() {
+    if (!cfg.DICE_STIR.ENABLED || busy || stirring) return;
+    stirring = true;
+    stirStart = performance.now();
+    state.forEach((s, i) => {
+      stirBase[i].pos.copy(s.pos);
+      stirBase[i].quat.copy(s.quat);
+      stirBase[i].phase = rand(0, Math.PI * 2);
+    });
+  }
+
+  function stopStir() {
+    if (!stirring) return;
+    stirring = false;
+    state.forEach((s, i) => {
+      s.pos.copy(stirBase[i].pos);
+      s.quat.copy(stirBase[i].quat);
+    });
+    write();
+  }
+
+  // Сколько ещё держать кости в руке, чтобы жест прочитался: бросок ждут,
+  // только если сервер ответил быстрее MIN_MS.
+  function stirHoldMs() {
+    if (!stirring) return 0;
+    return Math.max(0, cfg.DICE_STIR.MIN_MS - (performance.now() - stirStart));
+  }
+
+  function stirFrame(nowMs) {
+    const k = cfg.DICE_STIR;
+    const t = (nowMs - stirStart) / 1000;
+    // Подъём с плавным выходом: тряска набирает силу по мере отрыва от сукна.
+    const u = Math.min(1, t / k.RISE_S);
+    const ramp = u * u * (3 - 2 * u);
+    state.forEach((s, i) => {
+      const base = stirBase[i];
+      const f = 1 + i * 0.17;
+      const p = base.phase;
+      s.pos.set(
+        base.pos.x + k.JITTER * ramp * Math.sin(t * k.FREQ_SHAKE * f + p),
+        base.pos.y + k.HOVER * ramp + k.BOB * ramp * Math.sin(t * k.FREQ_BOB * f + p * 1.3),
+        base.pos.z + k.JITTER * ramp * Math.sin(t * k.FREQ_SHAKE * 0.79 * f + p * 2.1));
+      stirEuler.set(
+        k.WOBBLE * ramp * Math.sin(t * k.FREQ_SHAKE * 0.63 * f + p),
+        0,
+        k.WOBBLE * ramp * Math.sin(t * k.FREQ_SHAKE * 0.47 * f + p * 1.7));
+      s.quat.copy(base.quat).multiply(stirQuat.setFromEuler(stirEuler));
+    });
+    write();
+  }
 
   const finish = () => {
     if (!busy) return;
@@ -235,6 +301,8 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
 
   function toss(values) {
     if (busy) return Promise.reject(new Error('toss(): кости ещё в воздухе'));
+    // Бросок забирает кости из руки: тряска гаснет в тот же кадр, продолжение — полёт.
+    stirring = false;
     busy = true;
     // Результат задаётся выбором броска: начальные условия перебираются вхолостую, пока честная физика сама не уложит кости на серверные грани; не хватило переборов (или физика выключена) — показ уходит на доводку.
     const t0 = performance.now();
@@ -284,6 +352,7 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
   function dropIn() {
     if (busy) return Promise.reject(new Error('dropIn(): кости ещё в воздухе'));
     const r = cfg.DICE_REDROP;
+    stirring = false;
     busy = true;
     physical = r.PHYSICAL && cfg.DICE_PHYSICS.ENABLED;
     ordered = false;
@@ -397,7 +466,8 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
   // Синхронизация каждый кадр, а не по шагу физики: кость смещается и без него (доводка, посадка, отдых), а силуэт обязан держаться ровно на ней.
   function syncHint(nowMs) {
     const phase = (nowMs / 1000) * (2 * Math.PI / cfg.DICE_HINT_PERIOD_S);
-    const lit = (hintOn && cfg.DICE_HINT_ENABLED && !busy)
+    // В тряске подсказка гаснет: контур «брось сюда» спорил бы с костью, которую уже взяли в руку.
+    const lit = (hintOn && cfg.DICE_HINT_ENABLED && !busy && !stirring)
       ? cfg.DICE_HINT_AMPLITUDE * (0.5 + 0.5 * Math.sin(phase))
       : 0;
     hintMat.opacity = lit;
@@ -421,6 +491,12 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
   }
 
   function advance(dt, nowMs) {
+    // Кадр тряски идёт до всякой физики: busy ещё нет, запрос в пути, — и всё
+    // равно ни один полёт не начинается, пока stir не отдаст кости toss.
+    if (stirring && !busy) {
+      stirFrame(nowMs);
+      return;
+    }
     if (busy && deadline && nowMs >= deadline) {
       forceSettle();
       return;
@@ -471,8 +547,10 @@ export async function createDiceStage({ modelUrl, tableUrl, tune = {}, dracoPath
 
   return {
     group, dice, fitObjects, toss, dropIn, update, restPose, topValue, setHint,
+    stir, stopStir, stirHoldMs,
     setOnLand(fn) { onLand = typeof fn === 'function' ? fn : null; },
     isBusy: () => busy,
+    isStirring: () => stirring,
     // Чем кончился последний бросок — для проверки подбора на живом стенде, в игре не используется.
     landing: () => ({ ...landing, faces: [topValue(0), topValue(1)] }),
     half,

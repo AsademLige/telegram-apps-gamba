@@ -477,6 +477,10 @@ async function throwDice() {
   setDiceBusy(true);
 
   try {
+    // Кости уходят в руку до ответа: подсказка гаснет, кость парит и трясётся,
+    // а бросок стартует уже по готовым граням — сетевая пауза закрыта жестом.
+    dm.setHint(false);
+    dm.stir();
     const payload = await requestDice(G.diceChoice);
     // Как и в автомате: офлайн-стол отвечает тем же полем error, что и 409 от API.
     if (payload.error === 'not_enough_money') {
@@ -490,8 +494,11 @@ async function throwDice() {
     accrualBase = { ...before, money: before.money - staked };
     applyUser(payload.user);
     applyDiceState(payload.dice_state);
+    // Если сервер ответил быстрее, чем жест читается, кость держат в руке остаток
+    // MIN_MS: списание и запуск обязаны случиться в один кадр, а не на полувзмахе.
+    const hold = dm.stirHoldMs();
+    if (hold > 0) await new Promise((r) => setTimeout(r, hold));
     // Переворот невыбранного не ждут: он короче броска и заканчивается под него.
-    dm.setHint(false);
     if (DICE_CARDS.ENABLED) sceneState.cards?.flipUnselected();
     // Списывание в тот же кадр, где кости срываются со стола: вниз цифра идёт без вспышки.
     if (staked) accrueCounter('balance', before.money, before.money - staked, BET_DEDUCT.RUN_MS, false);
@@ -518,6 +525,9 @@ async function throwDice() {
     }
     showBanner(message, 'error', code === 'cooldown' ? DICE_COOLDOWN_BANNER_MS : RESULT_BANNER_HIDE_MS);
   } finally {
+    // Отказ (кулдаун, офлайн, ставка не прошла) — кость возвращается на сукно;
+    // после успешного броска тряска уже погашена самим toss и вызов ничего не делает.
+    dm.stopStir();
     G.busy = false;
     setDiceBusy(false);
   }
@@ -910,22 +920,29 @@ export async function loadState() {
   syncBet();
 }
 
+// Диспетчер тапов по модели: те же строки действий приходят от кликов и свайпов сцены.
+function modelAction(action) {
+  if (action === 'spin') spin();
+  else if (action === 'bet_up') stepBet(1);
+  else if (action === 'bet_down') stepBet(-1);
+  else if (action === 'dice:throw') throwDice();
+  else if (action.startsWith('mode:')) chooseDiceMode(action.slice(5));
+  else if (action.startsWith('card:')) chooseDice(action.slice(5));
+  else if (action.startsWith('bj:chip:')) chooseBJChip(Number.parseInt(action.slice(8), 10));
+  else if (action === 'bj:hit') bjMove('hit');
+  else if (action === 'machine:hit') machineHit();
+  else if (action === 'swipe:next') stepMode(1);
+  else if (action === 'swipe:prev') stepMode(-1);
+}
+
 export function bindGame() {
-  setModelActionHandler((action) => {
-    if (action === 'spin') spin();
-    else if (action === 'bet_up') stepBet(1);
-    else if (action === 'bet_down') stepBet(-1);
-    else if (action === 'dice:throw') throwDice();
-    else if (action.startsWith('mode:')) chooseDiceMode(action.slice(5));
-    else if (action.startsWith('card:')) chooseDice(action.slice(5));
-    else if (action.startsWith('bj:chip:')) chooseBJChip(Number.parseInt(action.slice(8), 10));
-    else if (action === 'bj:hit') bjMove('hit');
-    else if (action === 'machine:hit') machineHit();
-    else if (action === 'swipe:next') stepMode(1);
-    else if (action === 'swipe:prev') stepMode(-1);
-  });
+  setModelActionHandler(modelAction);
   bindDice();
   bindBJ();
   bindSound();
   renderCounters();
 }
+
+// ?debug=1: стенд получает тот же диспетчер, что и модель, — жесты карт и костей
+// можно воспроизводить из консоли без реальных тапов (см. window.__gambaLoading).
+if (DEBUG_MODE) window.__gambaTap = modelAction;

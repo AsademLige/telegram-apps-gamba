@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { createGltfLoader } from './loader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   PRIZE_PHYSICS, PRIZE_COLLECT_ENABLED, PRIZE_COLLECT_TIME_S,
@@ -75,18 +74,11 @@ export function bakeVariants({ source, variants, rotDeg = [0, 0, 0], size, name 
 // Кэшируется промис, а не сцена: параллельные запросы одного URL приходят до ответа.
 const models = new Map();
 
-function loadModel(url, dracoPath) {
+function loadModel(url) {
   const hit = models.get(url);
   if (hit) return hit;
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(dracoPath || new URL('../assets/draco/', import.meta.url).href);
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
-  const pending = loader.loadAsync(url).then((gltf) => {
-    draco.dispose();
-    return gltf;
-  }).catch((error) => {
-    draco.dispose();
+  const loader = createGltfLoader();
+  const pending = loader.loadAsync(url).catch((error) => {
     models.delete(url);
     throw error;
   });
@@ -94,10 +86,10 @@ function loadModel(url, dracoPath) {
   return pending;
 }
 
-export async function createPrizeStage({ modelUrl, stream, rotDeg = [0, 0, 0], dracoPath }) {
+export async function createPrizeStage({ modelUrl, stream, rotDeg = [0, 0, 0] }) {
   const cfg = stream;
   const phy = PRIZE_PHYSICS;
-  const gltf = await loadModel(modelUrl, dracoPath);
+  const gltf = await loadModel(modelUrl);
   const chips = !!(cfg.CHIP && cfg.CHIP.ENABLED);
   const baked = bakeVariants({
     source: gltf.scene,
