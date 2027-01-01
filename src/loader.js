@@ -26,8 +26,8 @@ const MIN_DURATION_MS = 1200;
 // Побайтовые размеры из папки assets: только веса в знаменателе. Точный объём
 // ответа берётся из Content-Length, когда браузер его сообщает.
 const BYTES = {
-  './assets/slot.glb': 2609182,
-  './assets/pool_table.glb': 1694108,
+  './assets/slot.glb': 1723684,
+  './assets/pool_table.glb': 1618640,
   './assets/dice.glb': 478112,
   './assets/card.glb': 368312,
   './assets/chips.glb': 188356,
